@@ -26,7 +26,13 @@ import swaggerSpec from "./config/swagger.js";
 const app = express();
 
 app.use(helmet());
-app.use(cors());
+app.use(cors({
+  origin: [
+    "http://localhost:5173", 
+    "https://mamacare-plus-frontend.vercel.app/" // <-- Put your actual Vercel link here
+  ],
+  credentials: true
+}));
 app.use(express.json());
 
 // Swagger API Documentation
