@@ -12,13 +12,42 @@ import { authorizeRoles } from "../../middleware/role.middleware.js";
 
 const router = express.Router();
 
+// ==========================================
+// PUBLIC ROUTES
+// ==========================================
 router.post("/register", registerUser);
 router.post("/login", loginUser);
+
+// ==========================================
+// PROTECTED ROUTES (Requires Login)
+// ==========================================
 router.get("/me", authenticateUser, getCurrentUser);
 
-// Admin Routes for Mothers
-router.get("/mothers", authenticateUser, authorizeRoles("ADMIN"), getAllMothers);
-router.patch("/mothers/:id/facility", authenticateUser, authorizeRoles("ADMIN"), assignMotherToFacility);
-router.delete("/mothers/:id", authenticateUser, authorizeRoles("ADMIN"), deleteMother);
+// ==========================================
+// ADMIN ONLY ROUTES (For Mothers/Patients)
+// ==========================================
+// Get all mothers (Used by the Admin Dashboard)
+router.get(
+  "/mothers", 
+  authenticateUser, 
+  authorizeRoles("ADMIN"), 
+  getAllMothers
+);
+
+// Assign a mother to a facility
+router.patch(
+  "/mothers/:id/facility", 
+  authenticateUser, 
+  authorizeRoles("ADMIN"), 
+  assignMotherToFacility
+);
+
+// Delete a mother
+router.delete(
+  "/mothers/:id", 
+  authenticateUser, 
+  authorizeRoles("ADMIN"), 
+  deleteMother
+);
 
 export default router;
