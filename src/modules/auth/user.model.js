@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 
 const userSchema = new mongoose.Schema(
@@ -34,6 +33,13 @@ const userSchema = new mongoose.Schema(
       enum: ["MOTHER", "HEALTH_WORKER", "ADMIN"],
       default: "MOTHER",
       required: true
+    },
+
+    // NEW: Link mother to a specific facility
+    facility: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Facility",
+      required: false // Only required if role is MOTHER
     },
 
     isActive: {
