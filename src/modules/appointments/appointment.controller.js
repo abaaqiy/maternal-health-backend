@@ -460,3 +460,24 @@ export const cancelAppointment = async (req, res) => {
     return res.status(500).json({ success: false, message: "Unable to cancel appointment" });
   }
 };
+export const getAllAppointments = async (req, res) => {
+  try {
+    const appointments = await Appointment.find()
+      .populate("mother", "fullName email phone")
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName" }
+      })
+      .populate("facility", "name")
+      .sort({ scheduledAt: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: appointments.length,
+      appointments
+    });
+  } catch (error) {
+    console.error("Get all appointments error:", error);
+    return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
+  }
+};
