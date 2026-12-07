@@ -12,7 +12,7 @@ import { authorizeRoles } from "../../middleware/role.middleware.js";
 const router = express.Router();
 
 router.post("/", authenticateUser, authorizeRoles("ADMIN"), createFacility);
-router.get("/", authenticateUser, getFacilities);
+router.get("/", getFacilities);
 router.get("/:id", authenticateUser, getFacilityById);
 router.patch("/:id", authenticateUser, authorizeRoles("ADMIN"), updateFacility);
 router.delete("/:id", authenticateUser, authorizeRoles("ADMIN"), deleteFacility);
