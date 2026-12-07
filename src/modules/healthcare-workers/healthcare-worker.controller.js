@@ -7,12 +7,13 @@ import Facility from "../facilities/facility.model.js";
 export const getHealthcareWorkers = async (req, res) => {
   try {
     const workers = await HealthcareWorker.find()
-      .populate("user", "fullName email")
-      .populate("facility", "name address") // <-- MUST POPULATE FACILITY
+      .populate("user", "fullName email phone")
+      .populate("facility", "name address") // <-- THIS IS CRUCIAL
       .sort({ createdAt: -1 });
 
     return res.status(200).json({ success: true, count: workers.length, workers });
   } catch (error) {
+    console.error("Get healthcare workers error:", error);
     return res.status(500).json({ success: false, message: "Unable to retrieve workers" });
   }
 };
