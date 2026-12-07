@@ -47,19 +47,12 @@ const appointmentSchema = new mongoose.Schema(
   required: true
 },
 
-       status: {
+          status: {
       type: String,
-      enum: [
-        "REQUESTED",
-        "CONFIRMED",
-        "REJECTED",
-        "CANCELLED",
-        "COMPLETED",
-        "MISSED"
-      ],
-      default: "REQUESTED"
+      enum: ["PENDING", "ACCEPTED", "REJECTED", "ATTENDED", "MISSED", "CANCELLED"],
+      default: "PENDING" // <-- New bookings default to PENDING
     },
-
+    
     responseNote: {
       type: String,
       trim: true,
