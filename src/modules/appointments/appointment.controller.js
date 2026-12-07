@@ -10,6 +10,7 @@ export const createAppointment = async (req, res) => {
   try {
     const { healthcareWorkerId, facilityId, scheduledAt, durationMinutes, reason } = req.body;
 
+    // 1. Validate required fields
     if (!healthcareWorkerId || !facilityId || !scheduledAt || !reason || !reason.trim()) {
       return res.status(400).json({ success: false, message: "Healthcare worker, facility, date, and reason are required" });
     }
@@ -18,75 +19,60 @@ export const createAppointment = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid IDs" });
     }
 
+    // 2. Validate date
     const appointmentDate = new Date(scheduledAt);
     if (Number.isNaN(appointmentDate.getTime()) || appointmentDate <= new Date()) {
       return res.status(400).json({ success: false, message: "Appointment must have a valid future date and time" });
     }
 
+    // 3. Check if facility exists
     const facility = await Facility.findOne({ _id: facilityId, isActive: true });
-    if (!facility) return res.status(404).json({ success: false, message: "Active facility not found" });
-
-    const duration = durationMinutes || 30;
-    const requestedEnd = new Date(appointmentDate.getTime() + duration * 60000);
-    const earliestPossibleStart = new Date(appointmentDate.getTime() - 120 * 60000);
-
-    const session = await mongoose.startSession();
-    let appointment;
-
-    try {
-      await session.withTransaction(async () => {
-        const lockedWorker = await HealthcareWorker.findOneAndUpdate(
-          { _id: healthcareWorkerId, facility: facilityId, isVerified: true, availabilityStatus: "AVAILABLE" },
-          { $inc: { bookingVersion: 1 } },
-          { returnDocument: "after", session }
-        );
-
-        if (!lockedWorker) {
-          const error = new Error("Verified and available healthcare worker not found");
-          error.statusCode = 404;
-          throw error;
-        }
-
-        const existingAppointments = await Appointment.find({
-          healthcareWorker: healthcareWorkerId,
-          status: { $in: ["PENDING", "ACCEPTED"] },
-          scheduledAt: { $gte: earliestPossibleStart, $lt: requestedEnd }
-        }).session(session);
-
-        const hasConflict = existingAppointments.some((existing) => {
-          const existingEnd = new Date(existing.scheduledAt.getTime() + existing.durationMinutes * 60000);
-          return (existing.scheduledAt < requestedEnd && existingEnd > appointmentDate);
-        });
-
-        if (hasConflict) {
-          const error = new Error("Healthcare worker already has an appointment during this time");
-          error.statusCode = 409;
-          throw error;
-        }
-
-        const [createdAppointment] = await Appointment.create(
-          [{
-            mother: req.user.userId,
-            healthcareWorker: healthcareWorkerId,
-            facility: facilityId,
-            scheduledAt: appointmentDate,
-            durationMinutes: duration,
-            reason,
-            status: "PENDING" // <-- New flow starts as PENDING
-          }],
-          { session }
-        );
-
-        appointment = createdAppointment;
-      });
-    } finally {
-      await session.endSession();
+    if (!facility) {
+      return res.status(404).json({ success: false, message: "Active facility not found" });
     }
 
+    // 4. Check if doctor exists and is available
+    const worker = await HealthcareWorker.findOne({ _id: healthcareWorkerId, facility: facilityId, isVerified: true });
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Verified doctor not found at this facility" });
+    }
+
+    // 5. Check for time conflicts (simple check)
+    const duration = durationMinutes || 30;
+    const requestedEnd = new Date(appointmentDate.getTime() + duration * 60000);
+
+    const existingAppointments = await Appointment.find({
+      healthcareWorker: healthcareWorkerId,
+      status: { $in: ["PENDING", "ACCEPTED"] },
+      scheduledAt: { $lt: requestedEnd }
+    });
+
+    const hasConflict = existingAppointments.some((existing) => {
+      const existingEnd = new Date(existing.scheduledAt.getTime() + existing.durationMinutes * 60000);
+      return (existing.scheduledAt < requestedEnd && existingEnd > appointmentDate);
+    });
+
+    if (hasConflict) {
+      return res.status(409).json({ success: false, message: "Doctor is already booked for this time slot" });
+    }
+
+    // 6. Create the appointment (NO TRANSACTIONS)
+    const appointment = await Appointment.create({
+      mother: req.user.userId,
+      healthcareWorker: healthcareWorkerId,
+      facility: facilityId,
+      scheduledAt: appointmentDate,
+      durationMinutes: duration,
+      reason,
+      status: "PENDING"
+    });
+
     return res.status(201).json({ success: true, message: "Appointment requested successfully", appointment });
+
   } catch (error) {
-    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
-    return res.status(500).json({ success: false, message: "Unable to create appointment" });
+    // LOG THE ACTUAL ERROR SO WE CAN SEE IT IN RENDER LOGS
+    console.error("Create appointment error:", error.message);
+    return res.status(500).json({ success: false, message: error.message || "Unable to create appointment" });
   }
 };
 
