@@ -5,11 +5,11 @@ import Facility from "../facilities/facility.model.js";
 import User from "../auth/user.model.js";
 import Reminder from "../follow-ups/reminder.model.js";
 import nodemailer from "nodemailer";
-import * as brevo from '@getbrevo/brevo';
+import { BrevoClient } from '@getbrevo/brevo'; // <-- New Import
 
 // --- EMAIL CONFIGURATION ---
 
-// 1. Nodemailer (For local testing only, Render blocks SMTP)
+// 1. Nodemailer (For local testing only)
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
@@ -19,37 +19,36 @@ const transporter = nodemailer.createTransport({
   connectionTimeout: 10000,
 });
 
-// 2. Brevo (For Production/Render)
-const brevoApiInstance = new brevo.TransactionalEmailsApi();
-if (process.env.BREVO_API_KEY) {
-  brevoApiInstance.setApiKey(brevo.TransactionalEmailsApiApiKeys.apiKey, process.env.BREVO_API_KEY);
-}
+// 2. Brevo Client (For Production/Render)
+const brevo = new BrevoClient({
+  apiKey: process.env.BREVO_API_KEY || 'dummy_key_to_prevent_crash_if_missing'
+});
 
 // Helper function to send email via Brevo
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
   try {
     console.log(`Attempting to send email via Brevo to ${toEmail}...`);
     
-    const sendSmtpEmail = new brevo.SendSmtpEmail();
-    sendSmtpEmail.subject = "Appointment Confirmed - MamaCare+";
-    sendSmtpEmail.htmlContent = `
-      <div style="font-family: Arial, sans-serif; padding: 20px;">
-        <h2 style="color: #00765d;">Appointment Confirmed!</h2>
-        <p>Dear ${toName},</p>
-        <p>Your appointment with <strong>Dr. ${doctorName}</strong> has been confirmed.</p>
-        <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px;">
-          <p><strong>Date:</strong> ${date}</p>
-          <p><strong>Time:</strong> ${time}</p>
-          <p><strong>Facility:</strong> ${facilityName}</p>
+    const result = await brevo.transactionalEmails.sendTransacEmail({
+      subject: "Appointment Confirmed - MamaCare+",
+      htmlContent: `
+        <div style="font-family: Arial, sans-serif; padding: 20px;">
+          <h2 style="color: #00765d;">Appointment Confirmed!</h2>
+          <p>Dear ${toName},</p>
+          <p>Your appointment with <strong>Dr. ${doctorName}</strong> has been confirmed.</p>
+          <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px;">
+            <p><strong>Date:</strong> ${date}</p>
+            <p><strong>Time:</strong> ${time}</p>
+            <p><strong>Facility:</strong> ${facilityName}</p>
+          </div>
+          <p>Best regards,<br/>The MamaCare+ Team</p>
         </div>
-        <p>Best regards,<br/>The MamaCare+ Team</p>
-      </div>
-    `;
-    sendSmtpEmail.sender = { name: "MamaCare+", email: process.env.EMAIL_USER };
-    sendSmtpEmail.to = [{ email: toEmail, name: toName }];
+      `,
+      sender: { name: "MamaCare+", email: process.env.EMAIL_USER },
+      to: [{ email: toEmail, name: toName }],
+    });
 
-    const result = await brevoApiInstance.sendTransacEmail(sendSmtpEmail);
-    console.log("Email sent successfully via Brevo!");
+    console.log("Email sent successfully via Brevo! Message ID:", result.messageId);
     return true;
   } catch (error) {
     console.error("BREVO EMAIL SEND FAILED:", error.message);
