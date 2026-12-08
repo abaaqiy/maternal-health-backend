@@ -241,7 +241,7 @@ export const updateAppointmentStatus = async (req, res) => {
     appointment.status = status;
     await appointment.save();
 
-    // SEND EMAIL (Wrapped in its own try/catch so it NEVER crashes the server)
+     // SEND EMAIL (Wrapped in its own try/catch so it NEVER crashes the server)
     if (status === "ACCEPTED" && appointment.mother?.email) {
       try {
         console.log(`Attempting to send email to ${appointment.mother.email}...`);
@@ -250,28 +250,16 @@ export const updateAppointmentStatus = async (req, res) => {
           from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
           to: appointment.mother.email,
           subject: "Appointment Confirmed - MamaCare+",
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
-              <h2 style="color: #00765d;">Appointment Confirmed!</h2>
-              <p>Dear ${appointment.mother.fullName},</p>
-              <p>Your appointment with <strong>Dr. ${worker.user.fullName}</strong> has been confirmed.</p>
-              <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px; margin: 20px 0;">
-                <p><strong>Date:</strong> ${new Date(appointment.scheduledAt).toLocaleDateString()}</p>
-                <p><strong>Time:</strong> ${new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' })}</p>
-                <p><strong>Facility:</strong> ${appointment.facility?.name || 'MamaCare Clinic'}</p>
-              </div>
-              <p>Best regards,<br/>The MamaCare+ Team</p>
-            </div>
-          `,
+          html: `<h2>Appointment Confirmed!</h2><p>Your appointment with Dr. ${worker.user.fullName} is confirmed.</p>`,
         };
 
-        // Use await so we know if it succeeds or fails
-        await transporter.sendMail(mailOptions);
-        console.log("Email sent successfully!");
+        // Using await here means it will wait for the email to send
+        const info = await transporter.sendMail(mailOptions);
+        console.log("Email sent successfully:", info.response);
         
       } catch (emailError) {
-        // If email fails, log it but DO NOT crash the server. The appointment is still accepted.
-        console.error("EMAIL SEND FAILED:", emailError.message); 
+        // This will print the exact reason to the Render Logs
+        console.error("EMAIL SEND FAILED:", emailError); 
       }
     }
 
