@@ -12,6 +12,10 @@ const transporter = nodemailer.createTransport({
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
   },
+  // Add a timeout so it doesn't hang forever
+  connectionTimeout: 10000, 
+  greetingTimeout: 10000,
+  socketTimeout: 10000,
 });
 
 // 1. Mother requests an appointment
@@ -237,37 +241,38 @@ export const updateAppointmentStatus = async (req, res) => {
     appointment.status = status;
     await appointment.save();
 
-    // Send Email if status is ACCEPTED
+    // SEND EMAIL (Wrapped in its own try/catch so it NEVER crashes the server)
     if (status === "ACCEPTED" && appointment.mother?.email) {
-      console.log(`Attempting to send email to ${appointment.mother.email}...`);
-      
-      const mailOptions = {
-        from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
-        to: appointment.mother.email,
-        subject: "Appointment Confirmed - MamaCare+",
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
-            <h2 style="color: #00765d;">Appointment Confirmed!</h2>
-            <p>Dear ${appointment.mother.fullName},</p>
-            <p>Your appointment with <strong>Dr. ${worker.user.fullName}</strong> has been confirmed.</p>
-            <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px; margin: 20px 0;">
-              <p><strong>Date:</strong> ${new Date(appointment.scheduledAt).toLocaleDateString()}</p>
-              <p><strong>Time:</strong> ${new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' })}</p>
-              <p><strong>Facility:</strong> ${appointment.facility?.name || 'MamaCare Clinic'}</p>
+      try {
+        console.log(`Attempting to send email to ${appointment.mother.email}...`);
+        
+        const mailOptions = {
+          from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
+          to: appointment.mother.email,
+          subject: "Appointment Confirmed - MamaCare+",
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
+              <h2 style="color: #00765d;">Appointment Confirmed!</h2>
+              <p>Dear ${appointment.mother.fullName},</p>
+              <p>Your appointment with <strong>Dr. ${worker.user.fullName}</strong> has been confirmed.</p>
+              <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px; margin: 20px 0;">
+                <p><strong>Date:</strong> ${new Date(appointment.scheduledAt).toLocaleDateString()}</p>
+                <p><strong>Time:</strong> ${new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' })}</p>
+                <p><strong>Facility:</strong> ${appointment.facility?.name || 'MamaCare Clinic'}</p>
+              </div>
+              <p>Best regards,<br/>The MamaCare+ Team</p>
             </div>
-            <p>Please log in to your MamaCare+ dashboard if you need to message your doctor or reschedule.</p>
-            <p>Best regards,<br/>The MamaCare+ Team</p>
-          </div>
-        `,
-      };
+          `,
+        };
 
-      transporter.sendMail(mailOptions, (error, info) => {
-        if (error) {
-          console.error("EMAIL SEND FAILED:", error); // This will show in Render logs
-        } else {
-          console.log("Email sent successfully:", info.response); // This will show in Render logs
-        }
-      });
+        // Use await so we know if it succeeds or fails
+        await transporter.sendMail(mailOptions);
+        console.log("Email sent successfully!");
+        
+      } catch (emailError) {
+        // If email fails, log it but DO NOT crash the server. The appointment is still accepted.
+        console.error("EMAIL SEND FAILED:", emailError.message); 
+      }
     }
 
     return res.status(200).json({ success: true, message: `Appointment ${status.toLowerCase()}`, appointment });
