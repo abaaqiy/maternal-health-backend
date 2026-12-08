@@ -4,6 +4,15 @@ import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import Facility from "../facilities/facility.model.js";
 import User from "../auth/user.model.js";
 import Reminder from "../follow-ups/reminder.model.js";
+import nodemailer from "nodemailer";
+
+const transporter = nodemailer.createTransport({
+  service: "gmail",
+  auth: {
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_PASS,
+  },
+});
 
 // 1. Mother requests an appointment
 export const createAppointment = async (req, res) => {
@@ -204,6 +213,7 @@ export const getWorkerAppointments = async (req, res) => {
 };
 
 // 5. Healthcare worker responds to an appointment (Accept/Reject/Attend/Miss)
+// 5. Healthcare worker responds to an appointment (Accept/Reject/Attend/Miss)
 export const updateAppointmentStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -214,17 +224,55 @@ export const updateAppointmentStatus = async (req, res) => {
     const allowedStatuses = ["ACCEPTED", "REJECTED", "ATTENDED", "MISSED"];
     if (!allowedStatuses.includes(status)) return res.status(400).json({ success: false, message: "Invalid status" });
 
-    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId }).populate("user", "fullName");
     if (!worker) return res.status(404).json({ success: false, message: "Worker profile not found" });
 
-    const appointment = await Appointment.findOne({ _id: id, healthcareWorker: worker._id });
+    const appointment = await Appointment.findOne({ _id: id, healthcareWorker: worker._id })
+      .populate("mother", "fullName email")
+      .populate("facility", "name address");
+
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
 
+    // Update status
     appointment.status = status;
     await appointment.save();
 
+    // Send Email if status is ACCEPTED
+    if (status === "ACCEPTED" && appointment.mother?.email) {
+      console.log(`Attempting to send email to ${appointment.mother.email}...`);
+      
+      const mailOptions = {
+        from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
+        to: appointment.mother.email,
+        subject: "Appointment Confirmed - MamaCare+",
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
+            <h2 style="color: #00765d;">Appointment Confirmed!</h2>
+            <p>Dear ${appointment.mother.fullName},</p>
+            <p>Your appointment with <strong>Dr. ${worker.user.fullName}</strong> has been confirmed.</p>
+            <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px; margin: 20px 0;">
+              <p><strong>Date:</strong> ${new Date(appointment.scheduledAt).toLocaleDateString()}</p>
+              <p><strong>Time:</strong> ${new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' })}</p>
+              <p><strong>Facility:</strong> ${appointment.facility?.name || 'MamaCare Clinic'}</p>
+            </div>
+            <p>Please log in to your MamaCare+ dashboard if you need to message your doctor or reschedule.</p>
+            <p>Best regards,<br/>The MamaCare+ Team</p>
+          </div>
+        `,
+      };
+
+      transporter.sendMail(mailOptions, (error, info) => {
+        if (error) {
+          console.error("EMAIL SEND FAILED:", error); // This will show in Render logs
+        } else {
+          console.log("Email sent successfully:", info.response); // This will show in Render logs
+        }
+      });
+    }
+
     return res.status(200).json({ success: true, message: `Appointment ${status.toLowerCase()}`, appointment });
   } catch (error) {
+    console.error("Update status error:", error);
     return res.status(500).json({ success: false, message: "Unable to update appointment" });
   }
 };
