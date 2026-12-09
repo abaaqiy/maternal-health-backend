@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 
 const healthcareWorkerSchema = new mongoose.Schema(
@@ -61,10 +60,21 @@ const healthcareWorkerSchema = new mongoose.Schema(
       default: "AVAILABLE"
     },
 
+    // NEW: Weekly Working Hours
+    workingHours: {
+      monday: { start: { type: String, default: "09:00" }, end: { type: String, default: "17:00" }, isAvailable: { type: Boolean, default: true } },
+      tuesday: { start: { type: String, default: "09:00" }, end: { type: String, default: "17:00" }, isAvailable: { type: Boolean, default: true } },
+      wednesday: { start: { type: String, default: "09:00" }, end: { type: String, default: "17:00" }, isAvailable: { type: Boolean, default: true } },
+      thursday: { start: { type: String, default: "09:00" }, end: { type: String, default: "17:00" }, isAvailable: { type: Boolean, default: true } },
+      friday: { start: { type: String, default: "09:00" }, end: { type: String, default: "17:00" }, isAvailable: { type: Boolean, default: true } },
+      saturday: { start: { type: String, default: "09:00" }, end: { type: String, default: "13:00" }, isAvailable: { type: Boolean, default: false } },
+      sunday: { start: { type: String, default: "09:00" }, end: { type: String, default: "13:00" }, isAvailable: { type: Boolean, default: false } }
+    },
+
     bookingVersion: {
-  type: Number,
-  default: 0
-},
+      type: Number,
+      default: 0
+    },
 
     isVerified: {
       type: Boolean,

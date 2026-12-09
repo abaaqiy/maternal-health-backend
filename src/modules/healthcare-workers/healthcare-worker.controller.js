@@ -8,7 +8,7 @@ export const getHealthcareWorkers = async (req, res) => {
   try {
     const workers = await HealthcareWorker.find()
       .populate("user", "fullName email phone")
-      .populate("facility", "name address") // <-- THIS IS CRUCIAL
+      .populate("facility", "name address")
       .sort({ createdAt: -1 });
 
     return res.status(200).json({ success: true, count: workers.length, workers });
@@ -18,7 +18,7 @@ export const getHealthcareWorkers = async (req, res) => {
   }
 };
 
-// 2. Get a single healthcare worker by ID (NEWLY RESTORED)
+// 2. Get a single healthcare worker by ID
 export const getHealthcareWorkerById = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -36,10 +36,22 @@ export const getHealthcareWorkerById = async (req, res) => {
     return res.status(200).json({ success: true, worker });
   } catch (error) {
     console.error("Get healthcare worker error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Unable to retrieve healthcare worker"
-    });
+    return res.status(500).json({ success: false, message: "Unable to retrieve healthcare worker" });
+  }
+};
+
+// NEW: Get the logged-in doctor's own profile
+export const getMyProfile = async (req, res) => {
+  try {
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId })
+      .populate("user", "fullName email phone")
+      .populate("facility", "name address");
+
+    if (!worker) return res.status(404).json({ success: false, message: "Profile not found" });
+
+    return res.status(200).json({ success: true, worker });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to retrieve profile" });
   }
 };
 
@@ -77,7 +89,7 @@ export const createHealthcareWorker = async (req, res) => {
   }
 };
 
-// 4. Update healthcare worker
+// 4. Update healthcare worker (Admin)
 export const updateHealthcareWorker = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
@@ -104,7 +116,7 @@ export const updateWorkerAvailability = async (req, res) => {
   }
 };
 
-// 6. Update worker's OWN availability
+// 6. Update worker's OWN availability (Doctor)
 export const updateMyAvailability = async (req, res) => {
   try {
     const { availabilityStatus } = req.body;
@@ -156,5 +168,23 @@ export const deleteHealthcareWorker = async (req, res) => {
     return res.status(200).json({ success: true, message: "Worker deleted" });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to delete worker" });
+  }
+};
+
+// NEW: Update working hours (Doctor)
+export const updateWorkingHours = async (req, res) => {
+  try {
+    const { workingHours } = req.body;
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
+
+    if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
+
+    worker.workingHours = workingHours;
+    await worker.save();
+
+    return res.status(200).json({ success: true, message: "Working hours updated", workingHours: worker.workingHours });
+  } catch (error) {
+    console.error("Update hours error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update working hours" });
   }
 };
