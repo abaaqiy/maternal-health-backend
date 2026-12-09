@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import HealthcareWorker from "./healthcare-worker.model.js";
 import User from "../auth/user.model.js";
 import Facility from "../facilities/facility.model.js";
+import Appointment from "../appointments/appointment.model.js";
 
 // 1. Get all healthcare workers
 export const getHealthcareWorkers = async (req, res) => {
@@ -147,15 +148,30 @@ export const verifyHealthcareWorker = async (req, res) => {
   }
 };
 
-// 8. Get mothers for the worker
+// 8. Get mothers for the worker — SECURITY FIX: scoped to this worker's patient directory
 export const getMyMothers = async (req, res) => {
   try {
-    const mothers = await User.find({ role: "MOTHER" })
-      .select("fullName email phone")
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Worker profile not found" });
+    }
+
+    // Only mothers with at least one appointment with THIS worker
+    const motherIds = await Appointment.distinct("mother", {
+      healthcareWorker: worker._id,
+    });
+
+    const mothers = await User.find({
+      _id: { $in: motherIds },
+      role: "MOTHER",
+      isActive: true,
+    })
+      .select("fullName email phone facility")
       .sort({ fullName: 1 });
 
     return res.status(200).json({ success: true, count: mothers.length, mothers });
   } catch (error) {
+    console.error("Get my mothers error:", error);
     return res.status(500).json({ success: false, message: "Unable to retrieve mothers" });
   }
 };
@@ -171,12 +187,43 @@ export const deleteHealthcareWorker = async (req, res) => {
   }
 };
 
-// NEW: Update working hours (Doctor)
+// Helper: validate working hours
+const validateWorkingHours = (workingHours) => {
+  if (!workingHours || typeof workingHours !== "object") {
+    return "workingHours must be an object";
+  }
+  const validDays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+  for (const day of validDays) {
+    const entry = workingHours[day];
+    if (!entry) continue; // absent is OK, defaults will apply
+    if (!entry.isAvailable) continue; // times irrelevant when inactive
+
+    if (!entry.start || !timeRegex.test(entry.start)) {
+      return `${day}: start must be a valid HH:MM time`;
+    }
+    if (!entry.end || !timeRegex.test(entry.end)) {
+      return `${day}: end must be a valid HH:MM time`;
+    }
+    if (entry.start >= entry.end) {
+      return `${day}: end time must be after start time`;
+    }
+  }
+  return null;
+};
+
+// NEW: Update working hours (Doctor) — WITH VALIDATION
 export const updateWorkingHours = async (req, res) => {
   try {
     const { workingHours } = req.body;
-    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
 
+    const validationError = validateWorkingHours(workingHours);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
+
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
     worker.workingHours = workingHours;

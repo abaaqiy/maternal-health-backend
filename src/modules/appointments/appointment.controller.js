@@ -4,7 +4,7 @@ import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import Facility from "../facilities/facility.model.js";
 import User from "../auth/user.model.js";
 import Reminder from "../follow-ups/reminder.model.js";
-import Conversation from "../messaging/conversation.model.js"; // <-- NEW IMPORT
+import Conversation from "../messaging/conversation.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from '@getbrevo/brevo';
 
@@ -26,7 +26,7 @@ const brevo = new BrevoClient({
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
   try {
     console.log(`Attempting to send email via Brevo to ${toEmail}...`);
-    
+
     const result = await brevo.transactionalEmails.sendTransacEmail({
       subject: "Appointment Confirmed - MamaCare+",
       htmlContent: `
@@ -98,7 +98,7 @@ export const createWorkerAppointment = async (req, res) => {
   try {
     const { motherId, scheduledAt, reason } = req.body;
     const worker = await HealthcareWorker.findOne({ user: req.user.userId, isVerified: true });
-    
+
     const appointment = await Appointment.create({
       mother: motherId,
       healthcareWorker: worker._id,
@@ -153,24 +153,29 @@ export const updateAppointmentStatus = async (req, res) => {
     const { status } = req.body;
 
     const worker = await HealthcareWorker.findOne({ user: req.user.userId }).populate("user", "fullName");
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Healthcare worker profile not found" });
+    }
+
     const appointment = await Appointment.findOne({ _id: id, healthcareWorker: worker._id })
       .populate("mother", "fullName email")
       .populate("facility", "name");
 
-    if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: "Appointment not found" });
+    }
 
     appointment.status = status;
     await appointment.save();
 
     if (status === "ACCEPTED") {
-      
       // --- 1. CREATE CHAT ROOM AUTOMATICALLY ---
       try {
-        const existingConv = await Conversation.findOne({ 
-          mother: appointment.mother._id, 
-          healthcareWorker: appointment.healthcareWorker._id 
+        const existingConv = await Conversation.findOne({
+          mother: appointment.mother._id,
+          healthcareWorker: appointment.healthcareWorker._id
         });
-        
+
         if (!existingConv) {
           await Conversation.create({
             mother: appointment.mother._id,
@@ -181,20 +186,19 @@ export const updateAppointmentStatus = async (req, res) => {
       } catch (chatErr) {
         console.error("Failed to create chat room:", chatErr.message);
       }
-      // -----------------------------------------
 
       // --- 2. SEND EMAIL ---
       if (appointment.mother?.email) {
         const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
         const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
-        
+
         if (process.env.BREVO_API_KEY) {
           await sendEmailViaBrevo(
-            appointment.mother.email, 
-            appointment.mother.fullName, 
-            worker.user.fullName, 
-            dateStr, 
-            timeStr, 
+            appointment.mother.email,
+            appointment.mother.fullName,
+            worker.user.fullName,
+            dateStr,
+            timeStr,
             appointment.facility?.name || 'MamaCare Clinic'
           );
         } else {
@@ -225,45 +229,71 @@ export const markAppointmentAsMissed = async (req, res) => {
   try {
     const { id } = req.params;
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
-    const appointment = await Appointment.findOne({ _id: id, healthcareWorker: worker._id });
-    
-    if (appointment) {
-      appointment.status = "MISSED";
-      await appointment.save();
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Healthcare worker profile not found" });
     }
+
+    const appointment = await Appointment.findOne({ _id: id, healthcareWorker: worker._id });
+
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: "Appointment not found" });
+    }
+
+    appointment.status = "MISSED";
+    await appointment.save();
+
     return res.status(200).json({ success: true, message: "Marked as missed", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to update" });
   }
 };
 
-// 7. Mother responds to worker proposal
+// 7. Mother responds to worker proposal — FIXED: 404 on miss
 export const respondToWorkerAppointment = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
-    const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
-    
-    if (appointment) {
-      appointment.status = status;
-      await appointment.save();
+
+    const allowedStatuses = ["ACCEPTED", "REJECTED", "CANCELLED"];
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({ success: false, message: "Invalid status" });
     }
+
+    const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: "Appointment not found" });
+    }
+
+    appointment.status = status;
+    await appointment.save();
+
     return res.status(200).json({ success: true, message: "Responded", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to respond" });
   }
 };
 
-// 8. Mother cancels
+// 8. Mother cancels — FIXED: 404 on miss + status guard
 export const cancelAppointment = async (req, res) => {
   try {
     const { id } = req.params;
+
     const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
-    
-    if (appointment) {
-      appointment.status = "CANCELLED";
-      await appointment.save();
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: "Appointment not found" });
     }
+
+    // Only PENDING or ACCEPTED appointments can be cancelled
+    if (!["PENDING", "ACCEPTED"].includes(appointment.status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot cancel an appointment with status ${appointment.status}`,
+      });
+    }
+
+    appointment.status = "CANCELLED";
+    await appointment.save();
+
     return res.status(200).json({ success: true, message: "Cancelled", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to cancel" });

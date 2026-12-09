@@ -22,17 +22,35 @@ const app = express();
 // 1. Security Headers
 app.use(helmet());
 
-// 2. CORS Configuration (Allows your Vercel frontend to talk to this backend)
-app.use(cors({
-  origin: [
-    "http://localhost:5173", 
-    "https://mamacare-plus-frontend.vercel.app", // <-- Make sure this is your EXACT Vercel URL (no trailing slash)
-    // If you have a custom domain, add it here as well
-  ],
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"]
-}));
+// 2. CORS Configuration
+// Hardcoded fallbacks + env-driven origins so preview/staging URLs work without code changes.
+// Set FRONTEND_URL (and optionally FRONTEND_URLS, comma-separated) on Render/Vercel.
+const envOrigins = (process.env.FRONTEND_URLS || process.env.FRONTEND_URL || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://localhost:3000",
+  "https://mamacare-plus-frontend.vercel.app",
+  ...envOrigins,
+];
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no Origin (curl, server-to-server, same-origin)
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) return callback(null, true);
+      console.warn(`CORS blocked origin: ${origin}`);
+      return callback(new Error(`CORS: origin not allowed — ${origin}`));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 
 // 3. Body Parsers
 app.use(express.json());
@@ -57,15 +75,19 @@ app.use("/api/v1/messaging", messagingRoutes);
 
 // --- ERROR HANDLING ---
 
-// 404 Handler (If no route matches)
-app.use((req, res, next) => {
-  res.status(404).json({ success: false, message: `Route not found: ${req.originalUrl}` });
+// 404 Handler
+app.use((req, res) => {
+  res
+    .status(404)
+    .json({ success: false, message: `Route not found: ${req.originalUrl}` });
 });
 
-// Global Error Handler
-app.use((err, req, res, next) => {
+// Global Error Handler — must have 4 args for Express to treat it as an error middleware
+app.use((err, req, res, _next) => {
   console.error("Global Error:", err);
-  res.status(err.status || 500).json({
+  // CORS rejection surfaces here; return 403 instead of 500
+  const status = err.message?.startsWith("CORS:") ? 403 : err.status || 500;
+  res.status(status).json({
     success: false,
     message: err.message || "Internal Server Error",
   });
