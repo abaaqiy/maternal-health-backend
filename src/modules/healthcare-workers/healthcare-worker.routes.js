@@ -31,6 +31,8 @@ router.patch("/me/working-hours", authenticateUser, authorizeRoles("HEALTH_WORKE
 
 // 4. Get a single worker by ID
 router.get("/:id", authenticateUser, getHealthcareWorkerById);
+router.patch("/:id", authenticateUser, authorizeRoles("ADMIN"), updateHealthcareWorker);
+router.delete("/:id", authenticateUser, authorizeRoles("ADMIN"), deleteHealthcareWorker);
 
 // 5. Admin routes
 router.patch("/:id", authenticateUser, authorizeRoles("ADMIN"), updateHealthcareWorker);

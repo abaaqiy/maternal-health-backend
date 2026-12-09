@@ -3,12 +3,14 @@ import HealthcareWorker from "./healthcare-worker.model.js";
 import User from "../auth/user.model.js";
 import Facility from "../facilities/facility.model.js";
 import Appointment from "../appointments/appointment.model.js";
+import Conversation from "../messaging/conversation.model.js";
+import Message from "../messaging/message.model.js";
 
-// 1. Get all healthcare workers
+// 1. Get all healthcare workers (admin dashboard + patient discovery)
 export const getHealthcareWorkers = async (req, res) => {
   try {
     const workers = await HealthcareWorker.find()
-      .populate("user", "fullName email phone")
+      .populate("user", "fullName email phone isActive")
       .populate("facility", "name address")
       .sort({ createdAt: -1 });
 
@@ -56,7 +58,7 @@ export const getMyProfile = async (req, res) => {
   }
 };
 
-// 3. Create a healthcare worker profile
+// 3. Create a healthcare worker profile (admin path)
 export const createHealthcareWorker = async (req, res) => {
   try {
     const { userId, facilityId, professionalRole, specialty } = req.body;
@@ -80,7 +82,7 @@ export const createHealthcareWorker = async (req, res) => {
       facility: facilityId,
       professionalRole: role,
       isVerified: true,
-      availabilityStatus: "AVAILABLE"
+      availabilityStatus: "AVAILABLE",
     });
 
     return res.status(201).json({ success: true, message: "Worker profile created", worker });
@@ -90,13 +92,67 @@ export const createHealthcareWorker = async (req, res) => {
   }
 };
 
-// 4. Update healthcare worker (Admin)
+// 4. Update healthcare worker (Admin) — SAFER: only allow known fields
 export const updateHealthcareWorker = async (req, res) => {
   try {
-    const worker = await HealthcareWorker.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid worker ID" });
+    }
+
+    const { facilityId, professionalRole, isVerified, availabilityStatus, fullName, phone } = req.body;
+
+    const worker = await HealthcareWorker.findById(req.params.id);
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
-    return res.status(200).json({ success: true, message: "Worker updated", worker });
+
+    // Validate facility if being changed
+    if (facilityId !== undefined) {
+      if (!mongoose.isValidObjectId(facilityId)) {
+        return res.status(400).json({ success: false, message: "Invalid facility ID" });
+      }
+      const facility = await Facility.findById(facilityId);
+      if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
+      worker.facility = facilityId;
+    }
+
+    if (professionalRole !== undefined) {
+      const validRoles = ["DOCTOR", "NURSE", "MIDWIFE", "OTHER"];
+      if (!validRoles.includes(professionalRole)) {
+        return res.status(400).json({ success: false, message: "Invalid professional role" });
+      }
+      worker.professionalRole = professionalRole;
+    }
+
+    if (isVerified !== undefined) {
+      worker.isVerified = !!isVerified;
+    }
+
+    if (availabilityStatus !== undefined) {
+      if (!["AVAILABLE", "UNAVAILABLE"].includes(availabilityStatus)) {
+        return res.status(400).json({ success: false, message: "Invalid availability status" });
+      }
+      worker.availabilityStatus = availabilityStatus;
+    }
+
+    await worker.save();
+
+    // Optionally sync User profile fields (name/phone)
+    if (fullName !== undefined || phone !== undefined) {
+      const user = await User.findById(worker.user);
+      if (user) {
+        if (fullName !== undefined && fullName.trim()) user.fullName = fullName.trim();
+        if (phone !== undefined) user.phone = phone;
+        await user.save();
+      }
+    }
+
+    // Return populated worker so the frontend can update its row in place
+    const populated = await HealthcareWorker.findById(worker._id)
+      .populate("user", "fullName email phone")
+      .populate("facility", "name address");
+
+    return res.status(200).json({ success: true, message: "Worker updated", worker: populated });
   } catch (error) {
+    console.error("Update worker error:", error);
     return res.status(500).json({ success: false, message: "Unable to update worker" });
   }
 };
@@ -148,7 +204,7 @@ export const verifyHealthcareWorker = async (req, res) => {
   }
 };
 
-// 8. Get mothers for the worker — SECURITY FIX: scoped to this worker's patient directory
+// 8. Get mothers for the worker — scoped to this worker's patients
 export const getMyMothers = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
@@ -156,7 +212,6 @@ export const getMyMothers = async (req, res) => {
       return res.status(404).json({ success: false, message: "Worker profile not found" });
     }
 
-    // Only mothers with at least one appointment with THIS worker
     const motherIds = await Appointment.distinct("mother", {
       healthcareWorker: worker._id,
     });
@@ -176,13 +231,39 @@ export const getMyMothers = async (req, res) => {
   }
 };
 
-// 9. Delete worker
+// 9. Delete worker — FIXED: also cleans up User, appointments, conversations, messages
 export const deleteHealthcareWorker = async (req, res) => {
   try {
-    const worker = await HealthcareWorker.findByIdAndDelete(req.params.id);
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid worker ID" });
+    }
+
+    const worker = await HealthcareWorker.findById(req.params.id);
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
-    return res.status(200).json({ success: true, message: "Worker deleted" });
+
+    // Cascade cleanup — keep the DB consistent
+    const conversationIds = await Conversation.find({
+      healthcareWorker: worker._id,
+    }).distinct("_id");
+
+    if (conversationIds.length > 0) {
+      await Message.deleteMany({ conversation: { $in: conversationIds } });
+      await Conversation.deleteMany({ _id: { $in: conversationIds } });
+    }
+
+    await Appointment.deleteMany({ healthcareWorker: worker._id });
+
+    // Delete the linked User account too (prevents "ghost" login)
+    await User.findByIdAndDelete(worker.user).catch(() => {});
+
+    await HealthcareWorker.findByIdAndDelete(worker._id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Worker and associated account removed",
+    });
   } catch (error) {
+    console.error("Delete worker error:", error);
     return res.status(500).json({ success: false, message: "Unable to delete worker" });
   }
 };
@@ -197,8 +278,8 @@ const validateWorkingHours = (workingHours) => {
 
   for (const day of validDays) {
     const entry = workingHours[day];
-    if (!entry) continue; // absent is OK, defaults will apply
-    if (!entry.isAvailable) continue; // times irrelevant when inactive
+    if (!entry) continue;
+    if (!entry.isAvailable) continue;
 
     if (!entry.start || !timeRegex.test(entry.start)) {
       return `${day}: start must be a valid HH:MM time`;

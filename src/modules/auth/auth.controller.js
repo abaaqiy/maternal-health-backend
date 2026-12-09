@@ -3,28 +3,73 @@ import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import User from "./user.model.js";
 import Facility from "../facilities/facility.model.js";
+import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 
 // ==========================================
 // 1. USER REGISTRATION
 // ==========================================
 export const registerUser = async (req, res) => {
+  // We may need to roll back on partial failure, so track whether User was created
+  let createdUser = null;
+
   try {
-    const { fullName, email, phone, password, role, facilityId } = req.body;
+    const { fullName, email, phone, password, role, facilityId, professionalRole } = req.body;
 
     if (!fullName || !email || !password) {
-      return res.status(400).json({ success: false, message: "Please provide all required fields" });
+      return res.status(400).json({
+        success: false,
+        message: "Please provide all required fields",
+      });
     }
 
-    if ((role === "MOTHER" || !role) && !facilityId) {
-      return res.status(400).json({ success: false, message: "Mothers must be registered under a specific healthcare facility" });
+    const effectiveRole = role || "MOTHER";
+
+    if (effectiveRole !== "MOTHER" && effectiveRole !== "HEALTH_WORKER") {
+      return res.status(403).json({
+        success: false,
+        message: "Invalid or unauthorized registration role",
+      });
+    }
+
+    // Mothers must always have a facility. Workers may have one (auto-onboard) or not (admin onboards later).
+    if (effectiveRole === "MOTHER" && !facilityId) {
+      return res.status(400).json({
+        success: false,
+        message: "Mothers must be registered under a specific healthcare facility",
+      });
     }
 
     if (password.length < 8) {
-      return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 8 characters",
+      });
     }
 
-    if (role && role !== "MOTHER" && role !== "HEALTH_WORKER") {
-      return res.status(403).json({ success: false, message: "Invalid or unauthorized registration role" });
+    // Validate facility if provided
+    let validatedFacility = null;
+    if (facilityId) {
+      if (!mongoose.isValidObjectId(facilityId)) {
+        return res.status(400).json({ success: false, message: "Invalid facility ID" });
+      }
+      validatedFacility = await Facility.findOne({ _id: facilityId, isActive: true });
+      if (!validatedFacility) {
+        return res.status(404).json({
+          success: false,
+          message: "Selected facility not found or inactive",
+        });
+      }
+    }
+
+    // For health workers auto-onboarding, require a valid professionalRole
+    if (effectiveRole === "HEALTH_WORKER" && facilityId) {
+      const validRoles = ["DOCTOR", "NURSE", "MIDWIFE", "OTHER"];
+      if (!professionalRole || !validRoles.includes(professionalRole)) {
+        return res.status(400).json({
+          success: false,
+          message: `professionalRole is required when a facility is selected. Must be one of: ${validRoles.join(", ")}`,
+        });
+      }
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -36,29 +81,63 @@ export const registerUser = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const user = await User.create({
+    // 1. Create the User
+    createdUser = await User.create({
       fullName,
       email: normalizedEmail,
       phone,
       passwordHash,
-      role: role || "MOTHER",
-      facility: role === "MOTHER" || !role ? facilityId : undefined
+      role: effectiveRole,
+      facility: validatedFacility ? validatedFacility._id : undefined,
     });
+
+    // 2. If worker supplied a facility, auto-create their HealthcareWorker profile
+    let workerProfile = null;
+    if (effectiveRole === "HEALTH_WORKER" && validatedFacility) {
+      try {
+        workerProfile = await HealthcareWorker.create({
+          user: createdUser._id,
+          facility: validatedFacility._id,
+          professionalRole: professionalRole,
+          isVerified: true,
+          availabilityStatus: "AVAILABLE",
+        });
+      } catch (workerErr) {
+        // Rollback: don't leave a HEALTH_WORKER user without a profile
+        console.error("Worker profile creation failed, rolling back user:", workerErr);
+        await User.findByIdAndDelete(createdUser._id).catch(() => {});
+        createdUser = null;
+        return res.status(500).json({
+          success: false,
+          message: "Failed to create healthcare worker profile. Please try again or contact support.",
+        });
+      }
+    }
 
     return res.status(201).json({
       success: true,
-      message: "User registered successfully",
+      message:
+        effectiveRole === "HEALTH_WORKER" && workerProfile
+          ? "Healthcare worker registered and onboarded successfully"
+          : "User registered successfully",
       user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        facility: user.facility
-      }
+        id: createdUser._id,
+        fullName: createdUser.fullName,
+        email: createdUser.email,
+        phone: createdUser.phone,
+        role: createdUser.role,
+        facility: validatedFacility
+          ? { _id: validatedFacility._id, name: validatedFacility.name }
+          : createdUser.facility,
+      },
+      worker: workerProfile,
     });
   } catch (error) {
     console.error("Registration error:", error);
+    // Best-effort rollback if we got far enough
+    if (createdUser) {
+      await User.findByIdAndDelete(createdUser._id).catch(() => {});
+    }
     return res.status(500).json({ success: false, message: "Server error during registration" });
   }
 };
@@ -69,24 +148,16 @@ export const registerUser = async (req, res) => {
 export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
-
     if (!email || !password) {
       return res.status(400).json({ success: false, message: "Email and password are required" });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
     const user = await User.findOne({ email: normalizedEmail }).select("+passwordHash");
-
-    if (!user) {
-      return res.status(401).json({ success: false, message: "Invalid email or password" });
-    }
-
-    if (!user.isActive) {
-      return res.status(403).json({ success: false, message: "Your account is inactive" });
-    }
+    if (!user) return res.status(401).json({ success: false, message: "Invalid email or password" });
+    if (!user.isActive) return res.status(403).json({ success: false, message: "Your account is inactive" });
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-
     if (!isPasswordValid) {
       return res.status(401).json({ success: false, message: "Invalid email or password" });
     }
@@ -107,8 +178,8 @@ export const loginUser = async (req, res) => {
         email: user.email,
         phone: user.phone,
         role: user.role,
-        facility: user.facility
-      }
+        facility: user.facility,
+      },
     });
   } catch (error) {
     console.error("Login error:", error);
@@ -122,7 +193,6 @@ export const loginUser = async (req, res) => {
 export const getCurrentUser = async (req, res) => {
   try {
     const user = await User.findById(req.user.userId);
-
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
     if (!user.isActive) return res.status(403).json({ success: false, message: "Your account is inactive" });
 
@@ -137,8 +207,8 @@ export const getCurrentUser = async (req, res) => {
         role: user.role,
         facility: user.facility,
         isEmailVerified: user.isEmailVerified,
-        isPhoneVerified: user.isPhoneVerified
-      }
+        isPhoneVerified: user.isPhoneVerified,
+      },
     });
   } catch (error) {
     console.error("Get current user error:", error);
@@ -155,22 +225,20 @@ export const getAllMothers = async (req, res) => {
       .select("-passwordHash")
       .sort({ createdAt: -1 });
 
-    // Manually attach facility data to prevent crashes if facility is null
-    const formattedMothers = await Promise.all(mothers.map(async (mother) => {
-      let facilityInfo = null;
-      if (mother.facility) {
-        facilityInfo = await Facility.findById(mother.facility).select("name");
-      }
-      return {
-        ...mother._doc,
-        facility: facilityInfo
-      };
-    }));
+    const formattedMothers = await Promise.all(
+      mothers.map(async (mother) => {
+        let facilityInfo = null;
+        if (mother.facility) {
+          facilityInfo = await Facility.findById(mother.facility).select("name");
+        }
+        return { ...mother._doc, facility: facilityInfo };
+      })
+    );
 
-    return res.status(200).json({ 
-      success: true, 
+    return res.status(200).json({
+      success: true,
       count: formattedMothers.length,
-      mothers: formattedMothers 
+      mothers: formattedMothers,
     });
   } catch (error) {
     console.error("Get all mothers error:", error);
@@ -184,7 +252,6 @@ export const getAllMothers = async (req, res) => {
 export const assignMotherToFacility = async (req, res) => {
   try {
     const { facilityId } = req.body;
-    
     if (!mongoose.isValidObjectId(facilityId)) {
       return res.status(400).json({ success: false, message: "Invalid facility ID" });
     }
@@ -194,17 +261,13 @@ export const assignMotherToFacility = async (req, res) => {
       { facility: facilityId },
       { new: true }
     );
-
-    if (!mother) {
-      return res.status(404).json({ success: false, message: "Mother not found" });
-    }
+    if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
 
     const facility = await Facility.findById(facilityId).select("name");
-
-    return res.status(200).json({ 
-      success: true, 
-      message: "Mother assigned successfully", 
-      mother: { ...mother._doc, facility } 
+    return res.status(200).json({
+      success: true,
+      message: "Mother assigned successfully",
+      mother: { ...mother._doc, facility },
     });
   } catch (error) {
     console.error("Assign mother error:", error);
@@ -218,11 +281,7 @@ export const assignMotherToFacility = async (req, res) => {
 export const deleteMother = async (req, res) => {
   try {
     const mother = await User.findOneAndDelete({ _id: req.params.id, role: "MOTHER" });
-    
-    if (!mother) {
-      return res.status(404).json({ success: false, message: "Mother not found" });
-    }
-
+    if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
     return res.status(200).json({ success: true, message: "Mother deleted successfully" });
   } catch (error) {
     console.error("Delete mother error:", error);
@@ -230,12 +289,13 @@ export const deleteMother = async (req, res) => {
   }
 };
 
-// UPDATE USER PROFILE
+// ==========================================
+// 7. UPDATE USER PROFILE
+// ==========================================
 export const updateUserProfile = async (req, res) => {
   try {
     const { fullName, phone } = req.body;
     const user = await User.findById(req.user.userId);
-
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
 
     if (fullName) user.fullName = fullName;
@@ -243,17 +303,17 @@ export const updateUserProfile = async (req, res) => {
 
     await user.save();
 
-    return res.status(200).json({ 
-      success: true, 
-      message: "Profile updated successfully", 
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated successfully",
       user: {
         id: user._id,
         fullName: user.fullName,
         email: user.email,
         phone: user.phone,
         role: user.role,
-        facility: user.facility
-      }
+        facility: user.facility,
+      },
     });
   } catch (error) {
     console.error("Update profile error:", error);
