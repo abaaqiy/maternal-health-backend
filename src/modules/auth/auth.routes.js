@@ -9,7 +9,10 @@ import {
 } from "./auth.controller.js";
 import { authenticateUser } from "../../middleware/auth.middleware.js";
 import { authorizeRoles } from "../../middleware/role.middleware.js";
+import { updateUserProfile } from "./auth.controller.js";
 
+// Add this below your other routes:
+router.patch("/profile", authenticateUser, updateUserProfile);
 const router = express.Router();
 
 // ==========================================
