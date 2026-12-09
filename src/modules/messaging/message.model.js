@@ -5,26 +5,29 @@ const messageSchema = new mongoose.Schema(
     conversation: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Conversation",
-      required: true
+      required: true,
     },
-
     sender: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true
+      required: true,
     },
-
     body: {
       type: String,
       required: true,
       trim: true,
-      maxlength: 5000
+      maxlength: 5000,
     },
-
     readAt: {
       type: Date,
-      default: null
-    }
+      default: null,
+    },
+    // NEW — quoted reply
+    replyTo: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Message",
+      default: null,
+    },
   },
   { timestamps: true }
 );
@@ -32,5 +35,4 @@ const messageSchema = new mongoose.Schema(
 messageSchema.index({ conversation: 1, createdAt: 1 });
 
 const Message = mongoose.model("Message", messageSchema);
-
 export default Message;
