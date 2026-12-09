@@ -4,12 +4,12 @@ import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import Facility from "../facilities/facility.model.js";
 import User from "../auth/user.model.js";
 import Reminder from "../follow-ups/reminder.model.js";
+import Conversation from "../messaging/conversation.model.js"; // <-- NEW IMPORT
 import nodemailer from "nodemailer";
-import { BrevoClient } from '@getbrevo/brevo'; // <-- New Import
+import { BrevoClient } from '@getbrevo/brevo';
 
 // --- EMAIL CONFIGURATION ---
 
-// 1. Nodemailer (For local testing only)
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
@@ -19,12 +19,10 @@ const transporter = nodemailer.createTransport({
   connectionTimeout: 10000,
 });
 
-// 2. Brevo Client (For Production/Render)
 const brevo = new BrevoClient({
   apiKey: process.env.BREVO_API_KEY || 'dummy_key_to_prevent_crash_if_missing'
 });
 
-// Helper function to send email via Brevo
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
   try {
     console.log(`Attempting to send email via Brevo to ${toEmail}...`);
@@ -164,33 +162,53 @@ export const updateAppointmentStatus = async (req, res) => {
     appointment.status = status;
     await appointment.save();
 
-    if (status === "ACCEPTED" && appointment.mother?.email) {
-      const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
-      const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+    if (status === "ACCEPTED") {
       
-      // TRY BREVO FIRST (For Render)
-      if (process.env.BREVO_API_KEY) {
-        await sendEmailViaBrevo(
-          appointment.mother.email, 
-          appointment.mother.fullName, 
-          worker.user.fullName, 
-          dateStr, 
-          timeStr, 
-          appointment.facility?.name || 'MamaCare Clinic'
-        );
-      } 
-      // FALLBACK TO NODEMAILER (For Local)
-      else {
-        try {
-          await transporter.sendMail({
-            from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
-            to: appointment.mother.email,
-            subject: "Appointment Confirmed - MamaCare+",
-            html: `<p>Hi ${appointment.mother.fullName}, your appointment with Dr. ${worker.user.fullName} on ${dateStr} at ${timeStr} is confirmed.</p>`,
+      // --- 1. CREATE CHAT ROOM AUTOMATICALLY ---
+      try {
+        const existingConv = await Conversation.findOne({ 
+          mother: appointment.mother._id, 
+          healthcareWorker: appointment.healthcareWorker._id 
+        });
+        
+        if (!existingConv) {
+          await Conversation.create({
+            mother: appointment.mother._id,
+            healthcareWorker: appointment.healthcareWorker._id
           });
-          console.log("Email sent via Nodemailer (Local)");
-        } catch (err) {
-          console.error("Nodemailer failed:", err.message);
+          console.log("Chat room created automatically between Doctor and Patient.");
+        }
+      } catch (chatErr) {
+        console.error("Failed to create chat room:", chatErr.message);
+      }
+      // -----------------------------------------
+
+      // --- 2. SEND EMAIL ---
+      if (appointment.mother?.email) {
+        const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
+        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+        
+        if (process.env.BREVO_API_KEY) {
+          await sendEmailViaBrevo(
+            appointment.mother.email, 
+            appointment.mother.fullName, 
+            worker.user.fullName, 
+            dateStr, 
+            timeStr, 
+            appointment.facility?.name || 'MamaCare Clinic'
+          );
+        } else {
+          try {
+            await transporter.sendMail({
+              from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
+              to: appointment.mother.email,
+              subject: "Appointment Confirmed - MamaCare+",
+              html: `<p>Hi ${appointment.mother.fullName}, your appointment with Dr. ${worker.user.fullName} on ${dateStr} at ${timeStr} is confirmed.</p>`,
+            });
+            console.log("Email sent via Nodemailer (Local)");
+          } catch (err) {
+            console.error("Nodemailer failed:", err.message);
+          }
         }
       }
     }
