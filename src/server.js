@@ -1,9 +1,11 @@
 import http from "http";
 import { Server as SocketServer } from "socket.io";
 import jwt from "jsonwebtoken";
-import mongoose from "mongoose"; // Using mongoose directly here
+import mongoose from "mongoose";
+import cron from "node-cron";
 import app from "./app.js";
 import User from "./modules/auth/user.model.js";
+import { sendDailyReminders } from "./modules/appointments/appointment.controller.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -16,7 +18,7 @@ const allowedOrigins = [
 
 const startServer = async () => {
   try {
-    // 1. Connect to MongoDB directly here (fixes the missing module error)
+    // 1. Connect to MongoDB
     await mongoose.connect(process.env.MONGO_URI);
     console.log("MongoDB Connected successfully");
 
@@ -123,8 +125,18 @@ const startServer = async () => {
 
     app.set("io", io);
 
+    // 3. Start listening
     httpServer.listen(PORT, () => {
       console.log(`Server running on port ${PORT} (with WebSocket)`);
+
+      // 4. Schedule the Cron Job for daily reminders
+      cron.schedule("0 8 * * *", () => {
+        console.log("Running daily appointment reminder cron job...");
+        sendDailyReminders();
+      });
+      
+      // FOR TESTING: Uncomment the line below to run 10 seconds after startup
+      // setTimeout(() => sendDailyReminders(), 10000);
     });
     
   } catch (error) {

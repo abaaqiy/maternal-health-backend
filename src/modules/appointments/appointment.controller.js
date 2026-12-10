@@ -7,6 +7,7 @@ import Reminder from "../follow-ups/reminder.model.js";
 import Conversation from "../messaging/conversation.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from '@getbrevo/brevo';
+import cron from 'node-cron'; 
 
 // --- EMAIL CONFIGURATION ---
 
@@ -312,5 +313,80 @@ export const getAllAppointments = async (req, res) => {
     return res.status(200).json({ success: true, count: appointments.length, appointments });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
+  }
+};
+
+export const sendDailyReminders = async () => {
+  try {
+    console.log("[Cron] Starting daily appointment reminder check...");
+    const today = new Date();
+    
+    // Get start and end of "today"
+    const startOfDay = new Date(today.setHours(0, 0, 0, 0));
+    const endOfDay = new Date(today.setHours(23, 59, 59, 999));
+
+    // Find all ACCEPTED appointments scheduled for today
+    const appointments = await Appointment.find({
+      scheduledAt: { $gte: startOfDay, $lte: endOfDay },
+      status: "ACCEPTED"
+    })
+      .populate("mother", "fullName email")
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName" }
+      })
+      .populate("facility", "name");
+
+    if (appointments.length === 0) {
+      console.log("[Cron] No appointments for today. No reminders sent.");
+      return;
+    }
+
+    console.log(`[Cron] Found ${appointments.length} appointments for today. Sending emails...`);
+
+    for (const apt of appointments) {
+      if (!apt.mother?.email) continue;
+
+      const dateStr = new Date(apt.scheduledAt).toLocaleDateString();
+      const timeStr = new Date(apt.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+      const doctorName = apt.healthcareWorker?.user?.fullName || "your doctor";
+      const facilityName = apt.facility?.name || "MamaCare Clinic";
+
+      const emailHtml = `
+        <div style="font-family: Arial, sans-serif; padding: 20px;">
+          <h2 style="color: #00765d;">Appointment Reminder</h2>
+          <p>Dear ${apt.mother.fullName},</p>
+          <p>This is a friendly reminder that you have an appointment scheduled for <strong>today</strong>.</p>
+          <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px;">
+            <p><strong>Doctor:</strong> Dr. ${doctorName}</p>
+            <p><strong>Time:</strong> ${timeStr}</p>
+            <p><strong>Facility:</strong> ${facilityName}</p>
+          </div>
+          <p>Please arrive 10 minutes early. If you need to cancel, please do so from your dashboard.</p>
+          <p>Best regards,<br/>The MamaCare+ Team</p>
+        </div>
+      `;
+
+      // Use Brevo if available (Production), otherwise Nodemailer (Local)
+      if (process.env.BREVO_API_KEY) {
+        await brevo.transactionalEmails.sendTransacEmail({
+          subject: "Reminder: Your Appointment is Today! - MamaCare+",
+          htmlContent: emailHtml,
+          sender: { name: "MamaCare+", email: process.env.EMAIL_USER },
+          to: [{ email: apt.mother.email, name: apt.mother.fullName }],
+        });
+      } else {
+        await transporter.sendMail({
+          from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
+          to: apt.mother.email,
+          subject: "Reminder: Your Appointment is Today! - MamaCare+",
+          html: emailHtml,
+        });
+      }
+      
+      console.log(`[Cron] Reminder sent to ${apt.mother.email}`);
+    }
+  } catch (error) {
+    console.error("[Cron] Error sending daily reminders:", error);
   }
 };
