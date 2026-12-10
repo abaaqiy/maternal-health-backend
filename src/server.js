@@ -136,7 +136,7 @@ const startServer = async () => {
       });
       
       // FOR TESTING: Uncomment the line below to run 10 seconds after startup
-      // setTimeout(() => sendDailyReminders(), 10000);
+      setTimeout(() => sendDailyReminders(), 10000);
     });
     
   } catch (error) {
