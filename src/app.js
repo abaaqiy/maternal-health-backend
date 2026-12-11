@@ -34,8 +34,9 @@ const allowedOrigins = [
   "http://localhost:5173",
   "http://localhost:3000",
   "https://mamacare-plus-frontend.vercel.app",
-  ...envOrigins,
-];
+  "https://mamacare-plus-frontend-bivx9vtc6-abdulbaaqiy-shefius-projects.vercel.app", // <-- ADD THIS
+  process.env.FRONTEND_URL
+].filter(Boolean);
 
 app.use(
   cors({
