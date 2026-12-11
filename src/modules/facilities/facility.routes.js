@@ -205,3 +205,4 @@ export const deactivateFacilityWorker = async (req, res) => {
     return res.status(500).json({ success: false, message: "Unable to deactivate worker" });
   }
 };
+export default router;
