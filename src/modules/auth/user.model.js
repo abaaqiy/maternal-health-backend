@@ -14,10 +14,7 @@ const userSchema = new mongoose.Schema(
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility" },
     state: { type: String, trim: true },
     city: { type: String, trim: true },
-    
-    // NEW: Validation for Workers
     isValidated: { type: Boolean, default: false },
-    
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

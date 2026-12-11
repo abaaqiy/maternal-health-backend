@@ -8,18 +8,13 @@ import mongoose from "mongoose";
 // ==========================================
 // PLATFORM ADMIN FUNCTIONS
 // ==========================================
-
 export const createFacility = async (req, res) => {
   try {
     const { name, facilityType, address, phone, email } = req.body;
-    if (!name || !facilityType || !address || !phone) {
-      return res.status(400).json({ success: false, message: "Required fields missing" });
-    }
+    if (!name || !facilityType || !address || !phone) return res.status(400).json({ success: false, message: "Required fields missing" });
     const facility = await Facility.create({ name, facilityType, address, phone, email, createdBy: req.user.userId, isActive: true });
     return res.status(201).json({ success: true, message: "Facility created successfully", facility });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to create facility" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to create facility" }); }
 };
 
 export const getFacilities = async (req, res) => {
@@ -29,9 +24,7 @@ export const getFacilities = async (req, res) => {
     if (req.query.city) filter["address.city"] = req.query.city;
     const facilities = await Facility.find(filter).sort({ name: 1 });
     return res.status(200).json({ success: true, count: facilities.length, facilities });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to retrieve facilities" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve facilities" }); }
 };
 
 export const getFacilityById = async (req, res) => {
@@ -40,9 +33,7 @@ export const getFacilityById = async (req, res) => {
     const facility = await Facility.findById(req.params.id);
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, facility });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to retrieve facility" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve facility" }); }
 };
 
 export const updateFacility = async (req, res) => {
@@ -50,9 +41,7 @@ export const updateFacility = async (req, res) => {
     const facility = await Facility.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, message: "Facility updated", facility });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to update facility" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to update facility" }); }
 };
 
 export const deleteFacility = async (req, res) => {
@@ -60,44 +49,31 @@ export const deleteFacility = async (req, res) => {
     const facility = await Facility.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, message: "Facility deactivated" });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to deactivate facility" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to deactivate facility" }); }
 };
 
 // ==========================================
 // FACILITY ADMIN FUNCTIONS
 // ==========================================
-
 export const getMyFacilityWorkers = async (req, res) => {
   try {
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-
-    const workers = await HealthcareWorker.find({ facility: admin.facility })
-      .populate("user", "fullName email phone isActive isValidated")
-      .sort({ createdAt: -1 });
-
+    const workers = await HealthcareWorker.find({ facility: admin.facility }).populate("user", "fullName email phone isActive isValidated").sort({ createdAt: -1 });
     return res.status(200).json({ success: true, count: workers.length, workers });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to retrieve workers" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve workers" }); }
 };
 
 export const getMyFacilityAppointments = async (req, res) => {
   try {
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-
     const appointments = await Appointment.find({ facility: admin.facility })
       .populate("mother", "fullName phone")
       .populate({ path: "healthcareWorker", populate: { path: "user", select: "fullName" } })
       .sort({ scheduledAt: -1 });
-
     return res.status(200).json({ success: true, count: appointments.length, appointments });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve appointments" }); }
 };
 
 export const createFacilityWorker = async (req, res) => {
@@ -111,27 +87,16 @@ export const createFacilityWorker = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
     const newUser = await User.create({
-      fullName,
-      email: email.trim().toLowerCase(),
-      phone,
-      passwordHash,
-      role: "HEALTH_WORKER",
-      facility: admin.facility,
-      isActive: false,     // BLOCKS LOGIN
-      isValidated: false,  // REQUIRES APPROVAL
+      fullName, email: email.trim().toLowerCase(), phone, passwordHash,
+      role: "HEALTH_WORKER", facility: admin.facility, isActive: false, isValidated: false,
     });
 
     const worker = await HealthcareWorker.create({
-      user: newUser._id,
-      facility: admin.facility,
-      professionalRole,
-      isVerified: false,
+      user: newUser._id, facility: admin.facility, professionalRole, isVerified: false,
     });
 
     return res.status(201).json({ success: true, message: "Worker onboarded. Pending validation.", worker });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to onboard worker" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to onboard worker" }); }
 };
 
 export const validateFacilityWorker = async (req, res) => {
@@ -139,17 +104,13 @@ export const validateFacilityWorker = async (req, res) => {
     const { id } = req.params; 
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-    
     const worker = await HealthcareWorker.findOne({ _id: id, facility: admin.facility });
-    if (!worker) return res.status(404).json({ success: false, message: "Worker not found in your facility" });
+    if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
     await User.findByIdAndUpdate(worker.user, { isValidated: true, isActive: true });
     await HealthcareWorker.findByIdAndUpdate(worker._id, { isVerified: true });
-
     return res.status(200).json({ success: true, message: "Worker validated and activated" });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to validate worker" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to validate worker" }); }
 };
 
 export const deactivateFacilityWorker = async (req, res) => {
@@ -157,15 +118,12 @@ export const deactivateFacilityWorker = async (req, res) => {
     const { id } = req.params;
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-
     const worker = await HealthcareWorker.findOne({ _id: id, facility: admin.facility });
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
     await User.findByIdAndUpdate(worker.user, { isActive: false });
     return res.status(200).json({ success: true, message: "Worker deactivated" });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to deactivate worker" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to deactivate worker" }); }
 };
 
 export const assignDoctorToAppointment = async (req, res) => {
@@ -183,9 +141,6 @@ export const assignDoctorToAppointment = async (req, res) => {
     appointment.healthcareWorker = doctorId;
     appointment.status = "ASSIGNED";
     await appointment.save();
-
     return res.status(200).json({ success: true, message: "Doctor assigned successfully", appointment });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: "Unable to assign doctor" });
-  }
+  } catch (error) { return res.status(500).json({ success: false, message: "Unable to assign doctor" }); }
 };

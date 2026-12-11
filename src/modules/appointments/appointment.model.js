@@ -3,10 +3,7 @@ import mongoose from "mongoose";
 const appointmentSchema = new mongoose.Schema(
   {
     mother: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-    
-    // Changed to optional
-    healthcareWorker: { type: mongoose.Schema.Types.ObjectId, ref: "HealthcareWorker" },
-    
+    healthcareWorker: { type: mongoose.Schema.Types.ObjectId, ref: "HealthcareWorker" }, // Optional now
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility", required: true },
     scheduledAt: { type: Date, required: true },
     durationMinutes: { type: Number, default: 30 },
