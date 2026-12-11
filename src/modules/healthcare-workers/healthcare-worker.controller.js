@@ -9,7 +9,6 @@ import Message from "../messaging/message.model.js";
 // 1. Get all healthcare workers (Supports ?facility=ID for the new booking flow)
 export const getHealthcareWorkers = async (req, res) => {
   try {
-    // Build a dynamic filter. If the frontend passes ?facility=123, filter by it.
     const filter = {};
     if (req.query.facility) {
       filter.facility = req.query.facility;
@@ -65,7 +64,6 @@ export const getMyProfile = async (req, res) => {
 };
 
 // 4. Create a healthcare worker profile (Platform Admin path)
-// Note: Facility Admins use facility.controller.js -> createFacilityWorker
 export const createHealthcareWorker = async (req, res) => {
   try {
     const { userId, facilityId, professionalRole, specialty } = req.body;

@@ -173,11 +173,13 @@ export const assignMotherToFacility = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid facility ID" });
     }
 
+    // FIXED: new: true changed to returnDocument: 'after'
     const mother = await User.findOneAndUpdate(
       { _id: req.params.id, role: "MOTHER" },
       { facility: facilityId },
-      { new: true }
+      { returnDocument: 'after' }
     );
+    
     if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
 
     const facility = await Facility.findById(facilityId).select("name");

@@ -9,10 +9,8 @@ import mongoose from "mongoose";
 // PLATFORM ADMIN FUNCTIONS
 // ==========================================
 
-// 1. Create a facility AND the Facility Admin
 export const createFacility = async (req, res) => {
   try {
-    // Catch the admin fields from the frontend
     const { name, facilityType, address, phone, email, adminEmail, adminPassword } = req.body;
     
     if (!name || !facilityType || !address || !phone) {
@@ -22,27 +20,24 @@ export const createFacility = async (req, res) => {
       return res.status(400).json({ success: false, message: "Admin email and password are required to create a facility." });
     }
 
-    // 1. Check if admin email is already taken
     const existingUser = await User.findOne({ email: adminEmail.trim().toLowerCase() });
     if (existingUser) {
       return res.status(409).json({ success: false, message: "This admin email is already registered." });
     }
 
-    // 2. Create the facility
     const facility = await Facility.create({ 
       name, facilityType, address, phone, email, 
       createdBy: req.user.userId, 
       isActive: true 
     });
 
-    // 3. Create the Facility Admin User
     const passwordHash = await bcrypt.hash(adminPassword, 12);
     const adminUser = await User.create({
       fullName: `${name} Admin`,
       email: adminEmail.trim().toLowerCase(),
       passwordHash,
-      role: "FACILITY_ADMIN", // The new role
-      facility: facility._id, // Link them to the facility
+      role: "FACILITY_ADMIN",
+      facility: facility._id,
       isActive: true,
       isValidated: true,
     });
@@ -59,7 +54,6 @@ export const createFacility = async (req, res) => {
   }
 };
 
-// 2. Get all facilities (Public)
 export const getFacilities = async (req, res) => {
   try {
     const filter = { isActive: true };
@@ -73,7 +67,6 @@ export const getFacilities = async (req, res) => {
   }
 };
 
-// 3. Get facility by ID
 export const getFacilityById = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid ID" });
@@ -85,13 +78,17 @@ export const getFacilityById = async (req, res) => {
   }
 };
 
-// 4. Update facility
 export const updateFacility = async (req, res) => {
   try {
-    // Remove admin fields so they don't get saved to the Facility document
     const { adminEmail, adminPassword, ...updateData } = req.body;
     
-    const facility = await Facility.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true });
+    // FIXED: new: true changed to returnDocument: 'after'
+    const facility = await Facility.findByIdAndUpdate(
+      req.params.id, 
+      updateData, 
+      { returnDocument: 'after', runValidators: true }
+    );
+    
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, message: "Facility updated", facility });
   } catch (error) {
@@ -99,10 +96,15 @@ export const updateFacility = async (req, res) => {
   }
 };
 
-// 5. Delete facility
 export const deleteFacility = async (req, res) => {
   try {
-    const facility = await Facility.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
+    // FIXED: new: true changed to returnDocument: 'after'
+    const facility = await Facility.findByIdAndUpdate(
+      req.params.id, 
+      { isActive: false }, 
+      { returnDocument: 'after' }
+    );
+    
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, message: "Facility deactivated" });
   } catch (error) {
@@ -111,7 +113,7 @@ export const deleteFacility = async (req, res) => {
 };
 
 // ==========================================
-// FACILITY ADMIN FUNCTIONS (Keep these as they are)
+// FACILITY ADMIN FUNCTIONS
 // ==========================================
 
 export const getMyFacilityWorkers = async (req, res) => {
