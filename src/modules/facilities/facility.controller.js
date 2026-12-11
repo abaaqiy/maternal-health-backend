@@ -10,11 +10,50 @@ import mongoose from "mongoose";
 // ==========================================
 export const createFacility = async (req, res) => {
   try {
-    const { name, facilityType, address, phone, email } = req.body;
-    if (!name || !facilityType || !address || !phone) return res.status(400).json({ success: false, message: "Required fields missing" });
-    const facility = await Facility.create({ name, facilityType, address, phone, email, createdBy: req.user.userId, isActive: true });
-    return res.status(201).json({ success: true, message: "Facility created successfully", facility });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to create facility" }); }
+    // Now expecting adminEmail and adminPassword in the request body
+    const { name, facilityType, address, phone, email, adminEmail, adminPassword } = req.body;
+    
+    if (!name || !facilityType || !address || !phone) {
+      return res.status(400).json({ success: false, message: "Facility fields missing" });
+    }
+
+    // 1. Create the facility
+    const facility = await Facility.create({ 
+      name, facilityType, address, phone, email, 
+      createdBy: req.user.userId, 
+      isActive: true 
+    });
+
+    // 2. Create the Facility Admin account
+    let adminUser = null;
+    if (adminEmail && adminPassword) {
+      const existingUser = await User.findOne({ email: adminEmail.trim().toLowerCase() });
+      if (existingUser) {
+        return res.status(409).json({ success: false, message: "Admin email already exists" });
+      }
+
+      const passwordHash = await bcrypt.hash(adminPassword, 12);
+      adminUser = await User.create({
+        fullName: `${name} Admin`,
+        email: adminEmail.trim().toLowerCase(),
+        passwordHash,
+        role: "FACILITY_ADMIN",
+        facility: facility._id, // Link them to the new facility
+        isActive: true,
+        isValidated: true,
+      });
+    }
+
+    return res.status(201).json({ 
+      success: true, 
+      message: "Facility and Admin created successfully", 
+      facility,
+      adminUser 
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ success: false, message: "Unable to create facility" });
+  }
 };
 
 export const getFacilities = async (req, res) => {
