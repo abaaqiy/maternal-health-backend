@@ -6,10 +6,16 @@ import Appointment from "../appointments/appointment.model.js";
 import Conversation from "../messaging/conversation.model.js";
 import Message from "../messaging/message.model.js";
 
-// 1. Get all healthcare workers (admin dashboard + patient discovery)
+// 1. Get all healthcare workers (Supports ?facility=ID for the new booking flow)
 export const getHealthcareWorkers = async (req, res) => {
   try {
-    const workers = await HealthcareWorker.find()
+    // Build a dynamic filter. If the frontend passes ?facility=123, filter by it.
+    const filter = {};
+    if (req.query.facility) {
+      filter.facility = req.query.facility;
+    }
+
+    const workers = await HealthcareWorker.find(filter)
       .populate("user", "fullName email phone isActive")
       .populate("facility", "name address")
       .sort({ createdAt: -1 });
@@ -43,7 +49,7 @@ export const getHealthcareWorkerById = async (req, res) => {
   }
 };
 
-// NEW: Get the logged-in doctor's own profile
+// 3. Get the logged-in doctor's own profile
 export const getMyProfile = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId })
@@ -58,7 +64,8 @@ export const getMyProfile = async (req, res) => {
   }
 };
 
-// 3. Create a healthcare worker profile (admin path)
+// 4. Create a healthcare worker profile (Platform Admin path)
+// Note: Facility Admins use facility.controller.js -> createFacilityWorker
 export const createHealthcareWorker = async (req, res) => {
   try {
     const { userId, facilityId, professionalRole, specialty } = req.body;
@@ -92,7 +99,7 @@ export const createHealthcareWorker = async (req, res) => {
   }
 };
 
-// 4. Update healthcare worker (Admin) — SAFER: only allow known fields
+// 5. Update healthcare worker (Platform Admin)
 export const updateHealthcareWorker = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -157,7 +164,7 @@ export const updateHealthcareWorker = async (req, res) => {
   }
 };
 
-// 5. Update worker availability (Admin)
+// 6. Update worker availability (Platform Admin)
 export const updateWorkerAvailability = async (req, res) => {
   try {
     const { availabilityStatus } = req.body;
@@ -173,7 +180,7 @@ export const updateWorkerAvailability = async (req, res) => {
   }
 };
 
-// 6. Update worker's OWN availability (Doctor)
+// 7. Update worker's OWN availability (Doctor)
 export const updateMyAvailability = async (req, res) => {
   try {
     const { availabilityStatus } = req.body;
@@ -189,7 +196,7 @@ export const updateMyAvailability = async (req, res) => {
   }
 };
 
-// 7. Verify worker
+// 8. Verify worker (Platform Admin)
 export const verifyHealthcareWorker = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findById(req.params.id);
@@ -204,7 +211,7 @@ export const verifyHealthcareWorker = async (req, res) => {
   }
 };
 
-// 8. Get mothers for the worker — scoped to this worker's patients
+// 9. Get mothers for the doctor (Scoped to this doctor's appointments)
 export const getMyMothers = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
@@ -231,7 +238,7 @@ export const getMyMothers = async (req, res) => {
   }
 };
 
-// 9. Delete worker — FIXED: also cleans up User, appointments, conversations, messages
+// 10. Delete worker (Platform Admin) — WITH CASCADE CLEANUP
 export const deleteHealthcareWorker = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -278,8 +285,8 @@ const validateWorkingHours = (workingHours) => {
 
   for (const day of validDays) {
     const entry = workingHours[day];
-    if (!entry) continue;
-    if (!entry.isAvailable) continue;
+    if (!entry) continue; // absent is OK, defaults will apply
+    if (!entry.isAvailable) continue; // times irrelevant when inactive
 
     if (!entry.start || !timeRegex.test(entry.start)) {
       return `${day}: start must be a valid HH:MM time`;
@@ -294,7 +301,7 @@ const validateWorkingHours = (workingHours) => {
   return null;
 };
 
-// NEW: Update working hours (Doctor) — WITH VALIDATION
+// 11. Update working hours (Doctor) — WITH VALIDATION
 export const updateWorkingHours = async (req, res) => {
   try {
     const { workingHours } = req.body;

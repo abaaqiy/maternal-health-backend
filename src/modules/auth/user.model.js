@@ -5,63 +5,51 @@ const userSchema = new mongoose.Schema(
     fullName: {
       type: String,
       required: true,
-      trim: true
+      trim: true,
     },
-
     email: {
       type: String,
       required: true,
       unique: true,
       lowercase: true,
-      trim: true
+      trim: true,
     },
-
     phone: {
       type: String,
-      required: false,
-      trim: true
+      trim: true,
     },
-
     passwordHash: {
       type: String,
       required: true,
-      select: false
     },
-
     role: {
       type: String,
-      enum: ["MOTHER", "HEALTH_WORKER", "ADMIN"],
-      default: "MOTHER",
-      required: true
+      enum: ["MOTHER", "HEALTH_WORKER", "FACILITY_ADMIN", "ADMIN"],
+      required: true,
     },
-
-    // NEW: Link mother to a specific facility
     facility: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Facility",
-      required: false // Only required if role is MOTHER
     },
-
+    // Location fields for patients (and potentially facility admins)
+    state: {
+      type: String,
+      trim: true,
+    },
+    city: {
+      type: String,
+      trim: true,
+    },
     isActive: {
       type: Boolean,
-      default: true
+      default: true,
     },
-
-    isEmailVerified: {
-      type: Boolean,
-      default: false
-    },
-
-    isPhoneVerified: {
-      type: Boolean,
-      default: false
-    }
   },
-  {
-    timestamps: true
-  }
+  { timestamps: true }
 );
 
-const User = mongoose.model("User", userSchema);
+// Ensure email is indexed for fast lookups during login
+userSchema.index({ email: 1 });
 
+const User = mongoose.model("User", userSchema);
 export default User;
