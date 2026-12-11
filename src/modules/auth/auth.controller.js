@@ -15,7 +15,6 @@ export const registerUser = async (req, res) => {
       return res.status(400).json({ success: false, message: "Please provide all required fields" });
     }
 
-    // Block independent worker registration
     if (role === "HEALTH_WORKER") {
       return res.status(403).json({ 
         success: false, 
@@ -45,12 +44,12 @@ export const registerUser = async (req, res) => {
       email: normalizedEmail,
       phone,
       passwordHash,
-      role: "MOTHER", // Only mothers can self-register
+      role: "MOTHER", 
       facility: facilityId,
       state: state || "",
       city: city || "",
       isActive: true,
-      isValidated: true, // Patients do not need clinical validation
+      isValidated: true, 
     });
 
     return res.status(201).json({
@@ -82,7 +81,6 @@ export const loginUser = async (req, res) => {
       return res.status(401).json({ success: false, message: "Invalid email or password" });
     }
 
-    // --- VALIDATION CHECKS ---
     if (!user.isActive) {
       return res.status(403).json({ success: false, message: "Your account has been deactivated." });
     }
@@ -90,7 +88,6 @@ export const loginUser = async (req, res) => {
     if (user.role === "HEALTH_WORKER" && !user.isValidated) {
       return res.status(403).json({ success: false, message: "Your account is pending validation by your facility. Please contact your clinic admin." });
     }
-    // -------------------------
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
@@ -143,4 +140,86 @@ export const getCurrentUser = async (req, res) => {
   }
 };
 
-// ... [Keep the rest of your auth.controller.js: getAllMothers, assignMotherToFacility, deleteMother, updateUserProfile] ...
+// ==========================================
+// 4. GET ALL MOTHERS (Platform Admin)
+// ==========================================
+export const getAllMothers = async (req, res) => {
+  try {
+    const mothers = await User.find({ role: "MOTHER" })
+      .select("-passwordHash")
+      .sort({ createdAt: -1 });
+
+    const formattedMothers = await Promise.all(mothers.map(async (mother) => {
+      let facilityInfo = null;
+      if (mother.facility) {
+        facilityInfo = await Facility.findById(mother.facility).select("name");
+      }
+      return { ...mother._doc, facility: facilityInfo };
+    }));
+
+    return res.status(200).json({ success: true, count: formattedMothers.length, mothers: formattedMothers });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to fetch mothers" });
+  }
+};
+
+// ==========================================
+// 5. ASSIGN MOTHER TO FACILITY (Platform Admin)
+// ==========================================
+export const assignMotherToFacility = async (req, res) => {
+  try {
+    const { facilityId } = req.body;
+    if (!mongoose.isValidObjectId(facilityId)) {
+      return res.status(400).json({ success: false, message: "Invalid facility ID" });
+    }
+
+    const mother = await User.findOneAndUpdate(
+      { _id: req.params.id, role: "MOTHER" },
+      { facility: facilityId },
+      { new: true }
+    );
+    if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
+
+    const facility = await Facility.findById(facilityId).select("name");
+    return res.status(200).json({ success: true, message: "Mother assigned successfully", mother: { ...mother._doc, facility } });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to assign mother" });
+  }
+};
+
+// ==========================================
+// 6. DELETE MOTHER (Platform Admin)
+// ==========================================
+export const deleteMother = async (req, res) => {
+  try {
+    const mother = await User.findOneAndDelete({ _id: req.params.id, role: "MOTHER" });
+    if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
+    return res.status(200).json({ success: true, message: "Mother deleted successfully" });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to delete mother" });
+  }
+};
+
+// ==========================================
+// 7. UPDATE USER PROFILE (Any Logged-in User)
+// ==========================================
+export const updateUserProfile = async (req, res) => {
+  try {
+    const { fullName, phone } = req.body;
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+    if (fullName) user.fullName = fullName;
+    if (phone) user.phone = phone;
+
+    await user.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated successfully",
+      user: { id: user._id, fullName: user.fullName, email: user.email, phone: user.phone, role: user.role, facility: user.facility },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to update profile" });
+  }
+};
