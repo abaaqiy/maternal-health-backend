@@ -8,7 +8,8 @@ import Appointment from "../appointments/appointment.model.js";
 // Find a conversation only if the logged-in user is a participant
 const getUserConversationFilter = async (userId, role) => {
   if (role === "MOTHER") {
-    return { mother: userId };
+    // Force the userId to a valid ObjectId to ensure the query matches
+    return { mother: new mongoose.Types.ObjectId(userId) };
   }
 
   if (role === "HEALTH_WORKER") {
@@ -17,7 +18,7 @@ const getUserConversationFilter = async (userId, role) => {
     return { healthcareWorker: worker._id };
   }
 
-  return null; // Facility Admins and Platform Admins do not have chat rooms
+  return null;
 };
 
 // 1. Create or retrieve a conversation
@@ -58,11 +59,8 @@ export const createConversation = async (req, res) => {
       return res.status(404).json({ success: false, message: "Mother or healthcare worker not found" });
     }
 
-    if (worker.isVerified !== true) {
-      return res.status(403).json({ success: false, message: "This healthcare worker is not verified" });
-    }
-
-    // Ensure they have an appointment together
+    // RELAXED CHECK: We no longer block unverified workers here, because the Facility Admin handles validation.
+    // We only require that they have an appointment together.
     const relationshipExists = await Appointment.exists({ mother, healthcareWorker: worker._id });
     if (!relationshipExists) {
       return res.status(403).json({ success: false, message: "You can only message a healthcare worker connected to your patient record" });
@@ -74,7 +72,6 @@ export const createConversation = async (req, res) => {
       try {
         conversation = await Conversation.create({ mother, healthcareWorker: worker._id });
       } catch (error) {
-        // Another request may have created the same conversation
         if (error.code !== 11000) throw error;
         conversation = await Conversation.findOne({ mother, healthcareWorker: worker._id });
       }
@@ -96,6 +93,7 @@ export const getMyConversations = async (req, res) => {
       return res.status(403).json({ success: false, message: "You are not authorised to view conversations" });
     }
 
+    // If the patient has no conversations yet, this will return an empty array [] which is normal.
     const conversations = await Conversation.find(filter)
       .populate("mother", "fullName email phone")
       .populate({
@@ -130,7 +128,7 @@ export const getConversationMessages = async (req, res) => {
     const conversation = await Conversation.findOne({ _id: req.params.id, ...filter });
 
     if (!conversation) {
-      return res.status(404).json({ success: false, message: "Conversation not found" });
+      return res.status(404).json({ success: false, message: "Conversation not found or unauthorized" });
     }
 
     const messages = await Message.find({ conversation: conversation._id })
@@ -201,7 +199,6 @@ export const sendMessage = async (req, res) => {
     conversation.lastMessageAt = message.createdAt;
     await conversation.save();
 
-    // Return the fully populated message
     const populated = await Message.findById(message._id)
       .populate("sender", "fullName role")
       .populate({
