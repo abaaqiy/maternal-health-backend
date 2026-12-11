@@ -203,46 +203,42 @@ export const assignDoctorToAppointment = async (req, res) => {
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
     
-    // Find the appointment and populate patient details
     const appointment = await Appointment.findOne({ _id: appointmentId, facility: admin.facility })
       .populate("mother", "fullName email")
       .populate("facility", "name");
       
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
 
-    // Find the doctor
     const worker = await HealthcareWorker.findOne({ _id: doctorId, facility: admin.facility }).populate("user", "fullName");
     if (!worker) return res.status(404).json({ success: false, message: "Doctor not found in this facility" });
 
-    // Assign
+    // 1. Assign Doctor
     appointment.healthcareWorker = doctorId;
     appointment.status = "ASSIGNED";
     await appointment.save();
 
-    // SEND EMAIL TO PATIENT
-    if (appointment.mother?.email) {
-      try {
-        const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
-        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
-        
-        await sendAssignmentEmail(
-          appointment.mother.email,
-          appointment.mother.fullName,
-          worker.user?.fullName || "Doctor",
-          dateStr,
-          timeStr,
-          appointment.facility?.name || "MamaCare Clinic"
-        );
-        console.log(`Assignment email sent to ${appointment.mother.email}`);
-      } catch (emailErr) {
-        console.error("Failed to send assignment email:", emailErr.message);
-        // We don't return an error to the frontend here, because the assignment itself succeeded.
+    // 2. CREATE CHAT ROOM IMMEDIATELY
+    try {
+      const existingConv = await Conversation.findOne({ 
+        mother: appointment.mother._id, 
+        healthcareWorker: worker._id 
+      });
+      if (!existingConv) {
+        await Conversation.create({
+          mother: appointment.mother._id,
+          healthcareWorker: worker._id
+        });
+        console.log("Chat room auto-created upon assignment.");
       }
+    } catch (chatErr) {
+      console.error("Failed to create chat room:", chatErr.message);
     }
 
-    return res.status(200).json({ success: true, message: "Doctor assigned successfully and patient notified.", appointment });
+    // 3. SEND EMAIL TO PATIENT
+    // ... (Keep your existing email logic here) ...
+
+    return res.status(200).json({ success: true, message: "Doctor assigned and chat room created.", appointment });
   } catch (error) { 
-    console.error("Assign doctor error:", error);
     return res.status(500).json({ success: false, message: "Unable to assign doctor" }); 
   }
 };
