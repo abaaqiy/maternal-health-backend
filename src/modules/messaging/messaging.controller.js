@@ -95,14 +95,13 @@ export const getMyConversations = async (req, res) => {
 
     // If the patient has no conversations yet, this will return an empty array [] which is normal.
     const conversations = await Conversation.find(filter)
-      .populate("mother", "fullName email phone")
       .populate({
-        path: "healthcareWorker",
-        populate: {
-          path: "user",
-          select: "fullName email phone",
-        },
-      })
+      path: "healthcareWorker",
+      populate: {
+      path: "user",
+      select: "fullName email phone",   // ← "phone" must be here
+  },
+}) 
       .sort({ lastMessageAt: -1, updatedAt: -1 });
 
     return res.status(200).json({ success: true, count: conversations.length, conversations });
