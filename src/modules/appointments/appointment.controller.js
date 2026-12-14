@@ -109,11 +109,14 @@ export const createWorkerAppointment = async (req, res) => {
   }
 };
 
-// 3. Mother views her appointments
+// 3. Mother views her appointments — UPDATED: now includes doctor's phone
 export const getMyAppointments = async (req, res) => {
   try {
     const appointments = await Appointment.find({ mother: req.user.userId })
-      .populate({ path: "healthcareWorker", populate: { path: "user", select: "fullName" } })
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName phone" }, // <-- added phone
+      })
       .populate("facility", "name")
       .sort({ scheduledAt: 1 });
 
