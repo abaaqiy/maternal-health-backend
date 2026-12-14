@@ -2,6 +2,7 @@ import User from "../auth/user.model.js";
 import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import Appointment from "../appointments/appointment.model.js";
 import Facility from "./facility.model.js";
+import Conversation from "../messaging/conversation.model.js";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import nodemailer from "nodemailer";
@@ -21,7 +22,6 @@ const brevo = new BrevoClient({
   apiKey: process.env.BREVO_API_KEY || 'dummy_key_to_prevent_crash_if_missing'
 });
 
-// Helper function to send the email
 const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateStr, timeStr, facilityName) => {
   const emailHtml = `
     <div style="font-family: Arial, sans-serif; padding: 20px;">
@@ -139,9 +139,13 @@ export const getMyFacilityWorkers = async (req, res) => {
   try {
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-    const workers = await HealthcareWorker.find({ facility: admin.facility }).populate("user", "fullName email phone isActive isValidated").sort({ createdAt: -1 });
+    const workers = await HealthcareWorker.find({ facility: admin.facility })
+      .populate("user", "fullName email phone isActive isValidated")
+      .sort({ createdAt: -1 });
     return res.status(200).json({ success: true, count: workers.length, workers });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve workers" }); }
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to retrieve workers" });
+  }
 };
 
 export const getMyFacilityAppointments = async (req, res) => {
@@ -154,26 +158,56 @@ export const getMyFacilityAppointments = async (req, res) => {
       .populate("facility", "name")
       .sort({ scheduledAt: -1 });
     return res.status(200).json({ success: true, count: appointments.length, appointments });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to retrieve appointments" }); }
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
+  }
 };
 
+// --- UPDATED: accepts specialty ---
 export const createFacilityWorker = async (req, res) => {
   try {
-    const { fullName, email, phone, password, professionalRole } = req.body;
+    const { fullName, email, phone, password, professionalRole, specialty } = req.body;
+
+    if (!fullName || !email || !password || !professionalRole) {
+      return res.status(400).json({ success: false, message: "Required fields missing" });
+    }
+
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
+
     const existingUser = await User.findOne({ email: email.trim().toLowerCase() });
     if (existingUser) return res.status(409).json({ success: false, message: "Email is already registered" });
+
     const passwordHash = await bcrypt.hash(password, 12);
-    const newUser = await User.create({ fullName, email: email.trim().toLowerCase(), phone, passwordHash, role: "HEALTH_WORKER", facility: admin.facility, isActive: false, isValidated: false });
-    const worker = await HealthcareWorker.create({ user: newUser._id, facility: admin.facility, professionalRole, isVerified: false });
+    const newUser = await User.create({
+      fullName,
+      email: email.trim().toLowerCase(),
+      phone,
+      passwordHash,
+      role: "HEALTH_WORKER",
+      facility: admin.facility,
+      isActive: false,
+      isValidated: false,
+    });
+
+    const worker = await HealthcareWorker.create({
+      user: newUser._id,
+      facility: admin.facility,
+      professionalRole,
+      specialty: specialty ? specialty.trim() : undefined,
+      isVerified: false,
+    });
+
     return res.status(201).json({ success: true, message: "Worker onboarded. Pending validation.", worker });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to onboard worker" }); }
+  } catch (error) {
+    console.error("Create facility worker error:", error);
+    return res.status(500).json({ success: false, message: "Unable to onboard worker" });
+  }
 };
 
 export const validateFacilityWorker = async (req, res) => {
   try {
-    const { id } = req.params; 
+    const { id } = req.params;
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
     const worker = await HealthcareWorker.findOne({ _id: id, facility: admin.facility });
@@ -181,7 +215,9 @@ export const validateFacilityWorker = async (req, res) => {
     await User.findByIdAndUpdate(worker.user, { isValidated: true, isActive: true });
     await HealthcareWorker.findByIdAndUpdate(worker._id, { isVerified: true });
     return res.status(200).json({ success: true, message: "Worker validated and activated" });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to validate worker" }); }
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to validate worker" });
+  }
 };
 
 export const deactivateFacilityWorker = async (req, res) => {
@@ -193,52 +229,66 @@ export const deactivateFacilityWorker = async (req, res) => {
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
     await User.findByIdAndUpdate(worker.user, { isActive: false });
     return res.status(200).json({ success: true, message: "Worker deactivated" });
-  } catch (error) { return res.status(500).json({ success: false, message: "Unable to deactivate worker" }); }
+  } catch (error) {
+    return res.status(500).json({ success: false, message: "Unable to deactivate worker" });
+  }
 };
 
-// --- UPDATED WITH EMAIL NOTIFICATION ---
 export const assignDoctorToAppointment = async (req, res) => {
   try {
     const { appointmentId, doctorId } = req.body;
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
-    
+
     const appointment = await Appointment.findOne({ _id: appointmentId, facility: admin.facility })
       .populate("mother", "fullName email")
       .populate("facility", "name");
-      
+
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
 
-    const worker = await HealthcareWorker.findOne({ _id: doctorId, facility: admin.facility }).populate("user", "fullName");
+    const worker = await HealthcareWorker.findOne({ _id: doctorId, facility: admin.facility })
+      .populate("user", "fullName");
     if (!worker) return res.status(404).json({ success: false, message: "Doctor not found in this facility" });
 
-    // 1. Assign Doctor
     appointment.healthcareWorker = doctorId;
     appointment.status = "ASSIGNED";
     await appointment.save();
 
-    // 2. CREATE CHAT ROOM IMMEDIATELY
     try {
-      const existingConv = await Conversation.findOne({ 
-        mother: appointment.mother._id, 
-        healthcareWorker: worker._id 
+      const existingConv = await Conversation.findOne({
+        mother: appointment.mother._id,
+        healthcareWorker: worker._id,
       });
       if (!existingConv) {
         await Conversation.create({
           mother: appointment.mother._id,
-          healthcareWorker: worker._id
+          healthcareWorker: worker._id,
         });
-        console.log("Chat room auto-created upon assignment.");
       }
     } catch (chatErr) {
       console.error("Failed to create chat room:", chatErr.message);
     }
 
-    // 3. SEND EMAIL TO PATIENT
-    // ... (Keep your existing email logic here) ...
+    if (appointment.mother?.email) {
+      try {
+        const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
+        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+        await sendAssignmentEmail(
+          appointment.mother.email,
+          appointment.mother.fullName,
+          worker.user?.fullName || "Doctor",
+          dateStr,
+          timeStr,
+          appointment.facility?.name || "MamaCare Clinic"
+        );
+      } catch (emailErr) {
+        console.error("Failed to send assignment email:", emailErr.message);
+      }
+    }
 
-    return res.status(200).json({ success: true, message: "Doctor assigned and chat room created.", appointment });
-  } catch (error) { 
-    return res.status(500).json({ success: false, message: "Unable to assign doctor" }); 
+    return res.status(200).json({ success: true, message: "Doctor assigned successfully and patient notified.", appointment });
+  } catch (error) {
+    console.error("Assign doctor error:", error);
+    return res.status(500).json({ success: false, message: "Unable to assign doctor" });
   }
 };
