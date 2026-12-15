@@ -253,13 +253,4 @@ export const updateUserProfile = async (req, res) => {
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to update profile" });
   }
-
-if (state !== undefined) {
-  user.state = state;
-  user._stateKey = canonicalLocation(state);
-}
-if (city !== undefined) {
-  user.city = city;
-  user._cityKey = canonicalLocation(city);
-}
 };
