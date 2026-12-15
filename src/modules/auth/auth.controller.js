@@ -4,6 +4,15 @@ import mongoose from "mongoose";
 import User from "./user.model.js";
 import Facility from "../facilities/facility.model.js";
 
+
+// At the top of auth.controller.js, add:
+const canonicalLocation = (value) => {
+  if (!value) return '';
+  const v = String(value).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const aliases = { fctabuja: 'fct', abuja: 'fct', federalcapitalterritory: 'fct' };
+  return aliases[v] || v;
+};
+
 // ==========================================
 // 1. USER REGISTRATION (Patients only)
 // ==========================================
@@ -43,18 +52,19 @@ export const registerUser = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const user = await User.create({
-      fullName,
-      email: normalizedEmail,
-      phone,
-      passwordHash,
-      role: "MOTHER",
-      state: state.trim(),
-      city: city.trim(),
-      // facility intentionally NOT set — patient picks a facility per appointment
-      isActive: true,
-      isValidated: true,
-    });
+   const user = await User.create({
+  fullName,
+  email: normalizedEmail,
+  phone,
+  passwordHash,
+  role: "MOTHER",
+  state: state.trim(),
+  city: city.trim(),
+  _stateKey: canonicalLocation(state),   // <-- canonical, for matching
+  _cityKey: canonicalLocation(city),
+  isActive: true,
+  isValidated: true,
+});
 
     return res.status(201).json({
       success: true,
@@ -243,4 +253,13 @@ export const updateUserProfile = async (req, res) => {
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to update profile" });
   }
+
+if (state !== undefined) {
+  user.state = state;
+  user._stateKey = canonicalLocation(state);
+}
+if (city !== undefined) {
+  user.city = city;
+  user._cityKey = canonicalLocation(city);
+}
 };

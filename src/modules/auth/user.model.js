@@ -14,6 +14,9 @@ const userSchema = new mongoose.Schema(
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility" },
     state: { type: String, trim: true },
     city: { type: String, trim: true },
+    // Canonical (normalized) keys for reliable location matching
+    _stateKey: { type: String, index: true },
+    _cityKey: { type: String, index: true },
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
