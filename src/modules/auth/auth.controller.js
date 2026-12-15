@@ -18,7 +18,7 @@ const brevo = new BrevoClient({
   apiKey: process.env.BREVO_API_KEY || "dummy_key_to_prevent_crash_if_missing",
 });
 
-// Single email helper for both flows
+// Unified email helper
 const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
   const isSignup = purpose === "SIGNUP";
   const title = isSignup ? "Verify Your Email" : "Confirm Your Login";
@@ -40,6 +40,7 @@ const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
       <p>${footer}</p>
     </div>
   `;
+
   if (process.env.BREVO_API_KEY) {
     await brevo.transactionalEmails.sendTransacEmail({
       subject: `MamaCare+ — ${title}`,
@@ -57,13 +58,10 @@ const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
   }
 };
 
-// Shared OTP generator + hasher
 const generateOtp = () => String(crypto.randomInt(100000, 999999));
 const hashOtp = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
 
-// ==========================================
-// SHARED HELPER: validate OTP & return record
-// ==========================================
+// Shared OTP validation
 const validateOtpRecord = async (email, otp, purpose) => {
   const record = await Otp.findOne({ email, purpose });
   if (!record) return { error: "No pending verification found. Please try again.", status: 404 };
@@ -113,7 +111,6 @@ export const registerUser = async (req, res) => {
       return res.status(409).json({ success: false, message: "Email is already registered" });
     }
 
-    // Clear any previous pending signup OTP for this email
     await Otp.deleteMany({ email: normalizedEmail, purpose: "SIGNUP" });
 
     const otp = generateOtp();
@@ -131,7 +128,7 @@ export const registerUser = async (req, res) => {
         state: state.trim(),
         city: city.trim(),
       },
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000), // 10 minutes
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
 
     await sendOtpEmail(normalizedEmail, fullName.trim(), otp, "SIGNUP");
@@ -150,7 +147,7 @@ export const registerUser = async (req, res) => {
 };
 
 // ==========================================
-// 2. VERIFY SIGNUP — create the account
+// 2. VERIFY SIGNUP — creates the account
 // ==========================================
 export const verifyEmail = async (req, res) => {
   try {
@@ -163,7 +160,6 @@ export const verifyEmail = async (req, res) => {
     const { record, error, status } = await validateOtpRecord(normalizedEmail, otp, "SIGNUP");
     if (error) return res.status(status).json({ success: false, message: error });
 
-    // Re-check email availability
     const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
       await Otp.deleteOne({ _id: record._id });
@@ -225,7 +221,6 @@ export const loginUser = async (req, res) => {
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) return res.status(401).json({ success: false, message: "Invalid email or password" });
 
-    // Clear any previous pending login OTP
     await Otp.deleteMany({ email: normalizedEmail, purpose: "LOGIN" });
 
     const otp = generateOtp();
@@ -235,7 +230,7 @@ export const loginUser = async (req, res) => {
       purpose: "LOGIN",
       otpHash: hashOtp(otp),
       userId: user._id,
-      expiresAt: new Date(Date.now() + 5 * 60 * 1000), // 5 minutes
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
 
     await sendOtpEmail(normalizedEmail, user.fullName, otp, "LOGIN");
@@ -254,7 +249,7 @@ export const loginUser = async (req, res) => {
 };
 
 // ==========================================
-// 4. VERIFY LOGIN — issue the session
+// 4. VERIFY LOGIN — issues the session
 // ==========================================
 export const verifyLogin = async (req, res) => {
   try {

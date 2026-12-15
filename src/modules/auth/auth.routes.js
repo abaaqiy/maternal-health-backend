@@ -1,7 +1,9 @@
 import express from "express";
 import {
   registerUser,
+  verifyEmail,
   loginUser,
+  verifyLogin,
   getCurrentUser,
   getAllMothers,
   assignMotherToFacility,
@@ -17,42 +19,26 @@ const router = express.Router();
 // PUBLIC ROUTES
 // ==========================================
 router.post("/register", registerUser);
-router.post("/login", loginUser);
 router.post("/verify-email", verifyEmail);
+router.post("/login", loginUser);
 router.post("/verify-login", verifyLogin);
 
 // ==========================================
-// PROTECTED ROUTES (Requires Login)
+// PROTECTED ROUTES
 // ==========================================
 router.get("/me", authenticateUser, getCurrentUser);
 router.patch("/profile", authenticateUser, updateUserProfile);
 
 // ==========================================
-// ADMIN ONLY ROUTES (For Mothers/Patients)
+// ADMIN ONLY ROUTES
 // ==========================================
-
-// Get all mothers (Used by the Admin Dashboard)
-router.get(
-  "/mothers",
-  authenticateUser,
-  authorizeRoles("ADMIN"),
-  getAllMothers
-);
-
-// Assign a mother to a facility
+router.get("/mothers", authenticateUser, authorizeRoles("ADMIN"), getAllMothers);
 router.patch(
   "/mothers/:id/facility",
   authenticateUser,
   authorizeRoles("ADMIN"),
   assignMotherToFacility
 );
-
-// Delete a mother
-router.delete(
-  "/mothers/:id",
-  authenticateUser,
-  authorizeRoles("ADMIN"),
-  deleteMother
-);
+router.delete("/mothers/:id", authenticateUser, authorizeRoles("ADMIN"), deleteMother);
 
 export default router;
