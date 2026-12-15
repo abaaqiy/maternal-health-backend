@@ -18,6 +18,8 @@ const router = express.Router();
 // ==========================================
 router.post("/register", registerUser);
 router.post("/login", loginUser);
+router.post("/verify-email", verifyEmail);
+router.post("/verify-login", verifyLogin);
 
 // ==========================================
 // PROTECTED ROUTES (Requires Login)
