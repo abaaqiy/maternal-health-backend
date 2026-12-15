@@ -90,8 +90,15 @@ export const createFacility = async (req, res) => {
 export const getFacilities = async (req, res) => {
   try {
     const filter = { isActive: true };
-    if (req.query.state) filter["address.state"] = req.query.state;
-    if (req.query.city) filter["address.city"] = req.query.city;
+
+    // Case-insensitive match on state and city
+    if (req.query.state) {
+      filter["address.state"] = new RegExp(`^${req.query.state.trim()}$`, "i");
+    }
+    if (req.query.city) {
+      filter["address.city"] = new RegExp(`^${req.query.city.trim()}$`, "i");
+    }
+
     const facilities = await Facility.find(filter).sort({ name: 1 });
     return res.status(200).json({ success: true, count: facilities.length, facilities });
   } catch (error) {
