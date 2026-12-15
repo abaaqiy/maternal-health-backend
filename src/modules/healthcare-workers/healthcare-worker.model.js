@@ -15,7 +15,7 @@ const healthcareWorkerSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      unique: true,
+      unique: true, // unique index here — do NOT also declare via .index()
     },
     facility: {
       type: mongoose.Schema.Types.ObjectId,
@@ -27,7 +27,6 @@ const healthcareWorkerSchema = new mongoose.Schema(
       enum: ["DOCTOR", "NURSE", "MIDWIFE", "OTHER"],
       required: true,
     },
-    // NEW: specialty field for doctors (e.g., Obstetrics, Pediatrics)
     specialty: {
       type: String,
       trim: true,
@@ -55,8 +54,7 @@ const healthcareWorkerSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Prevent duplicate worker profiles per user
-healthcareWorkerSchema.index({ user: 1 }, { unique: true });
+// Only non-duplicate indexes here:
 healthcareWorkerSchema.index({ facility: 1 });
 healthcareWorkerSchema.index({ specialty: 1 });
 
