@@ -110,21 +110,66 @@ export const createFacility = async (req, res) => {
 
 export const getFacilities = async (req, res) => {
   try {
-    const filter = { isActive: true };
+    const { state, city } = req.query;
 
-    // Match on canonical keys, ignoring case/punctuation/whitespace/aliases
-    if (req.query.state) {
-      const stateKey = canonicalLocation(req.query.state);
-      filter["address._stateKey"] = stateKey;
-    }
-    if (req.query.city) {
-      const cityKey = canonicalLocation(req.query.city);
-      filter["address._cityKey"] = cityKey;
+    // Base filter: only active facilities
+    const baseFilter = { isActive: true };
+
+    // ---- Step 1: Try exact match (state + city), with fallback to raw fields for old records ----
+    let facilities = [];
+    if (state && city) {
+      const stateKey = canonicalLocation(state);
+      const cityKey = canonicalLocation(city);
+
+      facilities = await Facility.find({
+        ...baseFilter,
+        $and: [
+          {
+            $or: [
+              { "address._stateKey": stateKey },
+              { "address.state": { $regex: `^${state.trim()}$`, $options: "i" } },
+            ],
+          },
+          {
+            $or: [
+              { "address._cityKey": cityKey },
+              { "address.city": { $regex: `^${city.trim()}$`, $options: "i" } },
+            ],
+          },
+        ],
+      }).sort({ name: 1 });
     }
 
-    const facilities = await Facility.find(filter).sort({ name: 1 });
-    return res.status(200).json({ success: true, count: facilities.length, facilities });
+    // ---- Step 2: If no match, fall back to state only ----
+    if (facilities.length === 0 && state) {
+      const stateKey = canonicalLocation(state);
+      facilities = await Facility.find({
+        ...baseFilter,
+        $or: [
+          { "address._stateKey": stateKey },
+          { "address.state": { $regex: `^${state.trim()}$`, $options: "i" } },
+        ],
+      }).sort({ name: 1 });
+
+      if (facilities.length > 0) {
+        // Indicate to the frontend that these are the state-wide fallback
+        return res.status(200).json({
+          success: true,
+          count: facilities.length,
+          facilities,
+          fallback: "state", // <-- tells the frontend we fell back
+        });
+      }
+    }
+
+    // ---- Step 3: Nothing found ----
+    return res.status(200).json({
+      success: true,
+      count: facilities.length,
+      facilities,
+    });
   } catch (error) {
+    console.error("Get facilities error:", error);
     return res.status(500).json({ success: false, message: "Unable to retrieve facilities" });
   }
 };
