@@ -1,7 +1,7 @@
 import express from "express";
 import {
   registerUser,
-  verifyEmail,
+  verifySignup,
   loginUser,
   forgotPassword,
   resetPassword,
@@ -16,24 +16,18 @@ import { authorizeRoles } from "../../middleware/role.middleware.js";
 
 const router = express.Router();
 
-// ==========================================
-// PUBLIC ROUTES
-// ==========================================
+// Public
 router.post("/register", registerUser);
-router.post("/verify-email", verifyEmail);
+router.post("/verify-signup", verifySignup);
 router.post("/login", loginUser);
 router.post("/forgot-password", forgotPassword);
 router.post("/reset-password", resetPassword);
 
-// ==========================================
-// PROTECTED ROUTES
-// ==========================================
+// Protected
 router.get("/me", authenticateUser, getCurrentUser);
 router.patch("/profile", authenticateUser, updateUserProfile);
 
-// ==========================================
-// ADMIN ONLY ROUTES
-// ==========================================
+// Admin
 router.get("/mothers", authenticateUser, authorizeRoles("ADMIN"), getAllMothers);
 router.patch("/mothers/:id/facility", authenticateUser, authorizeRoles("ADMIN"), assignMotherToFacility);
 router.delete("/mothers/:id", authenticateUser, authorizeRoles("ADMIN"), deleteMother);

@@ -3,8 +3,8 @@ import mongoose from "mongoose";
 const userSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true },
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    phone: { type: String, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true, unique: true },
+    phone: { type: String, required: true, trim: true, unique: true },
     passwordHash: { type: String, required: true },
     role: {
       type: String,
@@ -14,9 +14,6 @@ const userSchema = new mongoose.Schema(
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility" },
     state: { type: String, trim: true },
     city: { type: String, trim: true },
-    // Canonical (normalized) keys for reliable location matching
-    _stateKey: { type: String, index: true },
-    _cityKey: { type: String, index: true },
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
