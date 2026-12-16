@@ -7,6 +7,7 @@ import Otp from "./otp.model.js";
 import Facility from "../facilities/facility.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from "@getbrevo/brevo";
+import { validatePassword } from "../../utils/passwordPolicy.js";
 
 // --- EMAIL ---
 const transporter = nodemailer.createTransport({
@@ -18,32 +19,37 @@ const brevo = new BrevoClient({
   apiKey: process.env.BREVO_API_KEY || "dummy_key_to_prevent_crash_if_missing",
 });
 
-// Unified email helper
+// Email helper for SIGNUP and RESET_PASSWORD
 const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
-  const isSignup = purpose === "SIGNUP";
-  const title = isSignup ? "Verify Your Email" : "Confirm Your Login";
-  const intro = isSignup
-    ? "Your MamaCare+ email verification code is:"
-    : "Your MamaCare+ login verification code is:";
-  const expiry = isSignup ? "10 minutes" : "5 minutes";
-  const footer = isSignup
-    ? "If you didn't sign up, ignore this email."
-    : "If you didn't try to log in, change your password immediately.";
+  const config = {
+    SIGNUP: {
+      title: "Verify Your Email",
+      intro: "Your MamaCare+ email verification code is:",
+      expiry: "10 minutes",
+      footer: "If you didn't sign up, ignore this email.",
+    },
+    RESET_PASSWORD: {
+      title: "Reset Your Password",
+      intro: "Your MamaCare+ password reset code is:",
+      expiry: "15 minutes",
+      footer: "If you didn't request a password reset, ignore this email.",
+    },
+  }[purpose];
 
   const html = `
     <div style="font-family: Arial, sans-serif; padding: 20px;">
-      <h2 style="color: #00765d;">${title}</h2>
+      <h2 style="color: #00765d;">${config.title}</h2>
       <p>Hi ${toName},</p>
-      <p>${intro}</p>
+      <p>${config.intro}</p>
       <h1 style="letter-spacing: 8px; color: #00765d;">${otp}</h1>
-      <p>This code expires in <strong>${expiry}</strong>.</p>
-      <p>${footer}</p>
+      <p>This code expires in <strong>${config.expiry}</strong>.</p>
+      <p>${config.footer}</p>
     </div>
   `;
 
   if (process.env.BREVO_API_KEY) {
     await brevo.transactionalEmails.sendTransacEmail({
-      subject: `MamaCare+ — ${title}`,
+      subject: `MamaCare+ — ${config.title}`,
       htmlContent: html,
       sender: { name: "MamaCare+", email: process.env.EMAIL_USER },
       to: [{ email: toEmail, name: toName }],
@@ -52,7 +58,7 @@ const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
     await transporter.sendMail({
       from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
       to: toEmail,
-      subject: `MamaCare+ — ${title}`,
+      subject: `MamaCare+ — ${config.title}`,
       html,
     });
   }
@@ -83,7 +89,7 @@ const validateOtpRecord = async (email, otp, purpose) => {
 };
 
 // ==========================================
-// 1. SIGNUP — send OTP
+// 1. SIGNUP — send OTP (patients only)
 // ==========================================
 export const registerUser = async (req, res) => {
   try {
@@ -98,11 +104,19 @@ export const registerUser = async (req, res) => {
         message: "Healthcare workers must be onboarded by their facility.",
       });
     }
+    if (role && role !== "MOTHER") {
+      return res.status(403).json({
+        success: false,
+        message: "Only patients can sign up directly.",
+      });
+    }
     if (!state || !city) {
       return res.status(400).json({ success: false, message: "Please provide your state and city." });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ success: false, message: "Password must be at least 8 characters" });
+
+    const policyError = validatePassword(password, { email, fullName });
+    if (policyError) {
+      return res.status(400).json({ success: false, message: policyError });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -201,7 +215,7 @@ export const verifyEmail = async (req, res) => {
 };
 
 // ==========================================
-// 3. LOGIN — send OTP
+// 3. LOGIN — direct, no OTP
 // ==========================================
 export const loginUser = async (req, res) => {
   try {
@@ -221,60 +235,11 @@ export const loginUser = async (req, res) => {
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) return res.status(401).json({ success: false, message: "Invalid email or password" });
 
-    await Otp.deleteMany({ email: normalizedEmail, purpose: "LOGIN" });
-
-    const otp = generateOtp();
-
-    await Otp.create({
-      email: normalizedEmail,
-      purpose: "LOGIN",
-      otpHash: hashOtp(otp),
-      userId: user._id,
-      expiresAt: new Date(Date.now() + 5 * 60 * 1000),
-    });
-
-    await sendOtpEmail(normalizedEmail, user.fullName, otp, "LOGIN");
-
-    return res.status(200).json({
-      success: true,
-      requiresVerification: true,
-      purpose: "LOGIN",
-      email: normalizedEmail,
-      message: "Login code sent to your email.",
-    });
-  } catch (error) {
-    console.error("Login error:", error);
-    return res.status(500).json({ success: false, message: "Server error during login" });
-  }
-};
-
-// ==========================================
-// 4. VERIFY LOGIN — issues the session
-// ==========================================
-export const verifyLogin = async (req, res) => {
-  try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ success: false, message: "Email and code are required" });
-    }
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const { record, error, status } = await validateOtpRecord(normalizedEmail, otp, "LOGIN");
-    if (error) return res.status(status).json({ success: false, message: error });
-
-    const user = await User.findById(record.userId);
-    if (!user || !user.isActive) {
-      await Otp.deleteOne({ _id: record._id });
-      return res.status(403).json({ success: false, message: "Account is no longer active" });
-    }
-
     const token = jwt.sign(
       { userId: user._id.toString(), role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
     );
-
-    await Otp.deleteOne({ _id: record._id });
 
     return res.status(200).json({
       success: true,
@@ -292,13 +257,97 @@ export const verifyLogin = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Verify login error:", error);
-    return res.status(500).json({ success: false, message: "Unable to verify login" });
+    console.error("Login error:", error);
+    return res.status(500).json({ success: false, message: "Server error during login" });
   }
 };
 
 // ==========================================
-// 5. GET CURRENT USER
+// 4. FORGOT PASSWORD — send reset OTP
+// ==========================================
+export const forgotPassword = async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email is required" });
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = await User.findOne({ email: normalizedEmail });
+
+    if (!user || !user.isActive) {
+      return res.status(200).json({
+        success: true,
+        message: "If an account exists with that email, a reset code has been sent.",
+      });
+    }
+
+    await Otp.deleteMany({ email: normalizedEmail, purpose: "RESET_PASSWORD" });
+
+    const otp = generateOtp();
+
+    await Otp.create({
+      email: normalizedEmail,
+      purpose: "RESET_PASSWORD",
+      otpHash: hashOtp(otp),
+      userId: user._id,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+    });
+
+    await sendOtpEmail(normalizedEmail, user.fullName, otp, "RESET_PASSWORD");
+
+    return res.status(200).json({
+      success: true,
+      message: "If an account exists with that email, a reset code has been sent.",
+    });
+  } catch (error) {
+    console.error("Forgot password error:", error);
+    return res.status(500).json({ success: false, message: "Unable to send reset code" });
+  }
+};
+
+// ==========================================
+// 5. RESET PASSWORD — verify OTP + change password
+// ==========================================
+export const resetPassword = async (req, res) => {
+  try {
+    const { email, otp, newPassword } = req.body;
+    if (!email || !otp || !newPassword) {
+      return res.status(400).json({ success: false, message: "Email, code, and new password are required" });
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = await User.findOne({ email: normalizedEmail });
+    if (!user) {
+      return res.status(404).json({ success: false, message: "Invalid reset request" });
+    }
+
+    const policyError = validatePassword(newPassword, { email: user.email, fullName: user.fullName });
+    if (policyError) {
+      return res.status(400).json({ success: false, message: policyError });
+    }
+
+    const { record, error, status } = await validateOtpRecord(normalizedEmail, otp, "RESET_PASSWORD");
+    if (error) return res.status(status).json({ success: false, message: error });
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    user.passwordHash = passwordHash;
+    await user.save();
+
+    await Otp.deleteOne({ _id: record._id });
+
+    return res.status(200).json({
+      success: true,
+      message: "Password has been reset. You can now log in.",
+    });
+  } catch (error) {
+    console.error("Reset password error:", error);
+    return res.status(500).json({ success: false, message: "Unable to reset password" });
+  }
+};
+
+// ==========================================
+// 6. GET CURRENT USER
 // ==========================================
 export const getCurrentUser = async (req, res) => {
   try {
@@ -324,7 +373,7 @@ export const getCurrentUser = async (req, res) => {
 };
 
 // ==========================================
-// 6. GET ALL MOTHERS (Platform Admin)
+// 7. GET ALL MOTHERS (Platform Admin)
 // ==========================================
 export const getAllMothers = async (req, res) => {
   try {
@@ -345,7 +394,7 @@ export const getAllMothers = async (req, res) => {
 };
 
 // ==========================================
-// 7. ASSIGN MOTHER TO FACILITY
+// 8. ASSIGN MOTHER TO FACILITY
 // ==========================================
 export const assignMotherToFacility = async (req, res) => {
   try {
@@ -367,7 +416,7 @@ export const assignMotherToFacility = async (req, res) => {
 };
 
 // ==========================================
-// 8. DELETE MOTHER
+// 9. DELETE MOTHER
 // ==========================================
 export const deleteMother = async (req, res) => {
   try {
@@ -380,7 +429,7 @@ export const deleteMother = async (req, res) => {
 };
 
 // ==========================================
-// 9. UPDATE USER PROFILE
+// 10. UPDATE USER PROFILE
 // ==========================================
 export const updateUserProfile = async (req, res) => {
   try {

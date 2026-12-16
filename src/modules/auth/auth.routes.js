@@ -3,7 +3,8 @@ import {
   registerUser,
   verifyEmail,
   loginUser,
-  verifyLogin,
+  forgotPassword,
+  resetPassword,
   getCurrentUser,
   getAllMothers,
   assignMotherToFacility,
@@ -21,7 +22,8 @@ const router = express.Router();
 router.post("/register", registerUser);
 router.post("/verify-email", verifyEmail);
 router.post("/login", loginUser);
-router.post("/verify-login", verifyLogin);
+router.post("/forgot-password", forgotPassword);
+router.post("/reset-password", resetPassword);
 
 // ==========================================
 // PROTECTED ROUTES
@@ -33,12 +35,7 @@ router.patch("/profile", authenticateUser, updateUserProfile);
 // ADMIN ONLY ROUTES
 // ==========================================
 router.get("/mothers", authenticateUser, authorizeRoles("ADMIN"), getAllMothers);
-router.patch(
-  "/mothers/:id/facility",
-  authenticateUser,
-  authorizeRoles("ADMIN"),
-  assignMotherToFacility
-);
+router.patch("/mothers/:id/facility", authenticateUser, authorizeRoles("ADMIN"), assignMotherToFacility);
 router.delete("/mothers/:id", authenticateUser, authorizeRoles("ADMIN"), deleteMother);
 
 export default router;

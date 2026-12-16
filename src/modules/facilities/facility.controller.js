@@ -2,10 +2,12 @@ import User from "../auth/user.model.js";
 import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import Appointment from "../appointments/appointment.model.js";
 import Facility from "./facility.model.js";
+import Conversation from "../messaging/conversation.model.js";   // <-- ADDED
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import nodemailer from "nodemailer";
-import { BrevoClient } from '@getbrevo/brevo';
+import { BrevoClient } from "@getbrevo/brevo";
+import { validatePassword } from "../../utils/passwordPolicy.js";
 
 // --- EMAIL ---
 const transporter = nodemailer.createTransport({
@@ -14,7 +16,7 @@ const transporter = nodemailer.createTransport({
   connectionTimeout: 10000,
 });
 const brevo = new BrevoClient({
-  apiKey: process.env.BREVO_API_KEY || 'dummy_key_to_prevent_crash_if_missing',
+  apiKey: process.env.BREVO_API_KEY || "dummy_key_to_prevent_crash_if_missing",
 });
 
 const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateStr, timeStr, facilityName) => {
@@ -50,12 +52,10 @@ const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateSt
 };
 
 // --- LOCATION NORMALIZATION ---
-// Canonical key: lowercase, strip whitespace/punct, map common aliases.
 export const canonicalLocation = (value) => {
   if (!value) return '';
   let v = String(value).toLowerCase().replace(/[^a-z0-9]/g, '');
-
-  // Aliases for Nigerian state variants
+  v = v.replace(/state$/, ''); // strip "State" suffix
   const aliases = {
     fctabuja: 'fct',
     abuja: 'fct',
@@ -73,10 +73,15 @@ export const createFacility = async (req, res) => {
     if (!name || !facilityType || !address || !phone) return res.status(400).json({ success: false, message: "Required facility fields missing" });
     if (!adminEmail || !adminPassword) return res.status(400).json({ success: false, message: "Admin email and password required." });
 
+    // Password policy check for the admin password
+    const adminPolicyError = validatePassword(adminPassword, { email: adminEmail });
+    if (adminPolicyError) {
+      return res.status(400).json({ success: false, message: `Admin password: ${adminPolicyError}` });
+    }
+
     const existingUser = await User.findOne({ email: adminEmail.trim().toLowerCase() });
     if (existingUser) return res.status(409).json({ success: false, message: "This admin email is already registered." });
 
-    // Normalize state/city on save so future filters match perfectly
     const normalizedAddress = {
       ...address,
       state: address?.state || "",
@@ -111,11 +116,8 @@ export const createFacility = async (req, res) => {
 export const getFacilities = async (req, res) => {
   try {
     const { state, city } = req.query;
-
-    // Base filter: only active facilities
     const baseFilter = { isActive: true };
 
-    // ---- Step 1: Try exact match (state + city), with fallback to raw fields for old records ----
     let facilities = [];
     if (state && city) {
       const stateKey = canonicalLocation(state);
@@ -140,7 +142,6 @@ export const getFacilities = async (req, res) => {
       }).sort({ name: 1 });
     }
 
-    // ---- Step 2: If no match, fall back to state only ----
     if (facilities.length === 0 && state) {
       const stateKey = canonicalLocation(state);
       facilities = await Facility.find({
@@ -152,17 +153,15 @@ export const getFacilities = async (req, res) => {
       }).sort({ name: 1 });
 
       if (facilities.length > 0) {
-        // Indicate to the frontend that these are the state-wide fallback
         return res.status(200).json({
           success: true,
           count: facilities.length,
           facilities,
-          fallback: "state", // <-- tells the frontend we fell back
+          fallback: "state",
         });
       }
     }
 
-    // ---- Step 3: Nothing found ----
     return res.status(200).json({
       success: true,
       count: facilities.length,
@@ -188,8 +187,6 @@ export const getFacilityById = async (req, res) => {
 export const updateFacility = async (req, res) => {
   try {
     const { adminEmail, adminPassword, ...updateData } = req.body;
-
-    // If address updated, re-normalize
     if (updateData.address) {
       updateData.address = {
         ...updateData.address,
@@ -197,7 +194,6 @@ export const updateFacility = async (req, res) => {
         _cityKey: canonicalLocation(updateData.address.city),
       };
     }
-
     const facility = await Facility.findByIdAndUpdate(req.params.id, updateData, { returnDocument: 'after', runValidators: true });
     if (!facility) return res.status(404).json({ success: false, message: "Facility not found" });
     return res.status(200).json({ success: true, message: "Facility updated", facility });
@@ -245,6 +241,13 @@ export const createFacilityWorker = async (req, res) => {
   try {
     const { fullName, email, phone, password, professionalRole, specialty } = req.body;
     if (!fullName || !email || !password || !professionalRole) return res.status(400).json({ success: false, message: "Required fields missing" });
+
+    // Password policy check for the worker's initial password
+    const policyError = validatePassword(password, { email, fullName });
+    if (policyError) {
+      return res.status(400).json({ success: false, message: policyError });
+    }
+
     const admin = await User.findById(req.user.userId);
     if (!admin || !admin.facility) return res.status(403).json({ success: false, message: "No facility assigned" });
     const existingUser = await User.findOne({ email: email.trim().toLowerCase() });
