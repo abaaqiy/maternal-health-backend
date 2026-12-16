@@ -55,7 +55,7 @@ const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateSt
 export const canonicalLocation = (value) => {
   if (!value) return "";
   let v = String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
-  v = v.replace(/state$/, ""); // strip "State" suffix
+  v = v.replace(/state$/, "");
   const aliases = {
     fctabuja: "fct",
     abuja: "fct",
@@ -83,7 +83,6 @@ export const createFacility = async (req, res) => {
       return res.status(400).json({ success: false, message: "Facility address must include both city and state." });
     }
 
-    // Password policy on admin password
     const adminPolicyError = validatePassword(adminPassword, { email: adminEmail });
     if (adminPolicyError) {
       return res.status(400).json({ success: false, message: `Admin password: ${adminPolicyError}` });
@@ -94,7 +93,6 @@ export const createFacility = async (req, res) => {
       return res.status(409).json({ success: false, message: "This admin email is already registered." });
     }
 
-    // Set canonical location keys so filter matches regardless of case/punctuation
     const normalizedAddress = {
       ...address,
       state: address.state.trim(),
@@ -136,12 +134,33 @@ export const createFacility = async (req, res) => {
   }
 };
 
+/**
+ * GET /api/v1/facilities
+ *
+ * Behavior:
+ *  - No state, no city → return ALL facilities (admin view). Active unless `includeInactive=true` → all.
+ *  - state + city    → try exact match; fall back to state-only.
+ *  - state only      → filter by state.
+ *  - city only       → filter by city.
+ */
 export const getFacilities = async (req, res) => {
   try {
-    const { state, city } = req.query;
-    const baseFilter = { isActive: true };
+    const { state, city, includeInactive } = req.query;
 
-    // STEP 1: Try exact (state + city) match
+    // Admin view: if includeInactive=true, skip the isActive filter
+    const baseFilter = includeInactive === "true" ? {} : { isActive: true };
+
+    // ---- No location query → return all (admin view) ----
+    if (!state && !city) {
+      const facilities = await Facility.find(baseFilter).sort({ name: 1 });
+      return res.status(200).json({
+        success: true,
+        count: facilities.length,
+        facilities,
+      });
+    }
+
+    // ---- STEP 1: Try exact (state + city) ----
     let facilities = [];
     if (state && city) {
       const stateKey = canonicalLocation(state);
@@ -166,10 +185,9 @@ export const getFacilities = async (req, res) => {
       }).sort({ name: 1 });
     }
 
-    // STEP 2: Fall back to state-only
+    // ---- STEP 2: State only ----
     if (facilities.length === 0 && state) {
       const stateKey = canonicalLocation(state);
-
       facilities = await Facility.find({
         ...baseFilter,
         $or: [
@@ -188,7 +206,18 @@ export const getFacilities = async (req, res) => {
       }
     }
 
-    // STEP 3: Nothing found
+    // ---- STEP 3: City only ----
+    if (facilities.length === 0 && !state && city) {
+      const cityKey = canonicalLocation(city);
+      facilities = await Facility.find({
+        ...baseFilter,
+        $or: [
+          { "address._cityKey": cityKey },
+          { "address.city": { $regex: `^${escapeRegex(city.trim())}$`, $options: "i" } },
+        ],
+      }).sort({ name: 1 });
+    }
+
     return res.status(200).json({
       success: true,
       count: facilities.length,
@@ -294,7 +323,6 @@ export const createFacilityWorker = async (req, res) => {
       return res.status(400).json({ success: false, message: "Required fields missing" });
     }
 
-    // Password policy on initial worker password
     const policyError = validatePassword(password, { email, fullName });
     if (policyError) {
       return res.status(400).json({ success: false, message: policyError });
@@ -410,7 +438,6 @@ export const assignDoctorToAppointment = async (req, res) => {
     appointment.status = "ASSIGNED";
     await appointment.save();
 
-    // Auto-create chat room
     try {
       const existingConv = await Conversation.findOne({
         mother: appointment.mother._id,
@@ -426,7 +453,6 @@ export const assignDoctorToAppointment = async (req, res) => {
       console.error("Chat room creation:", chatErr.message);
     }
 
-    // Email patient
     if (appointment.mother?.email) {
       try {
         const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
