@@ -7,7 +7,6 @@ import Otp from "./otp.model.js";
 import Facility from "../facilities/facility.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from "@getbrevo/brevo";
-import { sendSms } from "../../utils/sms.js";
 import { validatePassword } from "../../utils/passwordPolicy.js";
 
 // --- EMAIL ---
@@ -67,14 +66,6 @@ const sendOtpEmail = async (toEmail, toName, otp, purpose) => {
 const generateOtp = () => String(crypto.randomInt(100000, 999999));
 const hashOtp = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
 
-const normalizePhone = (phone) => {
-  if (!phone) return "";
-  const trimmed = phone.trim();
-  const hasPlus = trimmed.startsWith("+");
-  const digits = trimmed.replace(/\D/g, "");
-  return hasPlus ? `+${digits}` : digits;
-};
-
 const validateOtpRecord = async (record, otp) => {
   if (!record) return { error: "No pending verification found. Please try again.", status: 404 };
   if (record.expiresAt < new Date()) {
@@ -94,29 +85,15 @@ const validateOtpRecord = async (record, otp) => {
   return { record };
 };
 
-// Determine which field the OTP was sent to for a given identifier
-const resolveIdentifierChannel = (identifier) => {
-  const trimmed = identifier.trim();
-  const isEmail = trimmed.includes("@");
-  return {
-    channel: isEmail ? "EMAIL" : "PHONE",
-    email: isEmail ? trimmed.toLowerCase() : undefined,
-    phone: isEmail ? undefined : normalizePhone(trimmed),
-  };
-};
-
 // ==========================================
-// 1. SIGNUP — both email & phone required, user picks channel
+// 1. SIGNUP — email only
 // ==========================================
 export const registerUser = async (req, res) => {
   try {
-    const { fullName, email, phone, password, role, state, city, channel } = req.body;
+    const { fullName, email, phone, password, role, state, city } = req.body;
 
-    if (!fullName || !email || !phone || !password) {
-      return res.status(400).json({ success: false, message: "Name, email, phone, and password are required" });
-    }
-    if (!["EMAIL", "PHONE"].includes(channel)) {
-      return res.status(400).json({ success: false, message: "Please choose a verification channel: EMAIL or PHONE" });
+    if (!fullName || !email || !password) {
+      return res.status(400).json({ success: false, message: "Name, email, and password are required" });
     }
     if (role === "HEALTH_WORKER") {
       return res.status(403).json({ success: false, message: "Healthcare workers must be onboarded by their facility." });
@@ -132,15 +109,11 @@ export const registerUser = async (req, res) => {
     if (policyError) return res.status(400).json({ success: false, message: policyError });
 
     const normalizedEmail = email.trim().toLowerCase();
-    const normalizedPhone = normalizePhone(phone);
 
-    const byEmail = await User.findOne({ email: normalizedEmail });
-    if (byEmail) return res.status(409).json({ success: false, message: "Email is already registered" });
-    const byPhone = await User.findOne({ phone: normalizedPhone });
-    if (byPhone) return res.status(409).json({ success: false, message: "Phone number is already registered" });
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) return res.status(409).json({ success: false, message: "Email is already registered" });
 
     await Otp.deleteMany({ email: normalizedEmail, purpose: "SIGNUP" });
-    await Otp.deleteMany({ phone: normalizedPhone, purpose: "SIGNUP" });
 
     const passwordHash = await bcrypt.hash(password, 12);
     const otp = generateOtp();
@@ -148,8 +121,7 @@ export const registerUser = async (req, res) => {
 
     const payload = {
       fullName: fullName.trim(),
-      email: normalizedEmail,
-      phone: normalizedPhone,
+      phone: phone ? phone.trim() : undefined,
       passwordHash,
       role: "MOTHER",
       state: state.trim(),
@@ -158,30 +130,20 @@ export const registerUser = async (req, res) => {
 
     await Otp.create({
       email: normalizedEmail,
-      phone: normalizedPhone,
       purpose: "SIGNUP",
-      channel,
       otpHash: hashOtp(otp),
       payload,
       expiresAt,
     });
 
-    if (channel === "EMAIL") {
-      await sendOtpEmail(normalizedEmail, fullName.trim(), otp, "SIGNUP");
-    } else {
-      await sendSms(normalizedPhone, otp, "SIGNUP");
-    }
+    await sendOtpEmail(normalizedEmail, fullName.trim(), otp, "SIGNUP");
 
     return res.status(200).json({
       success: true,
       requiresVerification: true,
       purpose: "SIGNUP",
-      channel,
       email: normalizedEmail,
-      phone: normalizedPhone,
-      message: channel === "EMAIL"
-        ? "Verification code sent to your email."
-        : "Verification code sent to your phone.",
+      message: "Verification code sent to your email.",
     });
   } catch (error) {
     console.error("Register error:", error);
@@ -190,56 +152,54 @@ export const registerUser = async (req, res) => {
 };
 
 // ==========================================
-// 2. VERIFY SIGNUP
+// 2. VERIFY SIGNUP — creates the account
 // ==========================================
 export const verifySignup = async (req, res) => {
   try {
-    const { email, phone, otp } = req.body;
-    if (!otp || (!email && !phone)) {
-      return res.status(400).json({ success: false, message: "Identifier and code are required" });
+    const { email, otp } = req.body;
+    if (!email || !otp) {
+      return res.status(400).json({ success: false, message: "Email and code are required" });
     }
 
-    let record = null;
-    if (email) {
-      record = await Otp.findOne({ email: email.trim().toLowerCase(), purpose: "SIGNUP" });
-    }
-    if (!record && phone) {
-      record = await Otp.findOne({ phone: normalizePhone(phone), purpose: "SIGNUP" });
-    }
-    if (!record) {
-      return res.status(404).json({ success: false, message: "No pending verification found. Please try again." });
-    }
+    const normalizedEmail = email.trim().toLowerCase();
+    const record = await Otp.findOne({ email: normalizedEmail, purpose: "SIGNUP" });
 
     const { record: validatedRecord, error, status } = await validateOtpRecord(record, otp);
     if (error) return res.status(status).json({ success: false, message: error });
 
-    const { fullName, email: recEmail, phone: recPhone, passwordHash, role, state, city } = validatedRecord.payload;
-
-    const existingEmail = await User.findOne({ email: recEmail });
-    if (existingEmail) {
+    const existingUser = await User.findOne({ email: normalizedEmail });
+    if (existingUser) {
       await Otp.deleteOne({ _id: validatedRecord._id });
       return res.status(409).json({ success: false, message: "Email is already registered" });
     }
-    const existingPhone = await User.findOne({ phone: recPhone });
-    if (existingPhone) {
-      await Otp.deleteOne({ _id: validatedRecord._id });
-      return res.status(409).json({ success: false, message: "Phone number is already registered" });
-    }
+
+    const { fullName, phone, passwordHash, role, state, city } = validatedRecord.payload;
 
     const user = await User.create({
-      fullName, email: recEmail, phone: recPhone, passwordHash,
-      role: role || "MOTHER", state, city,
-      isActive: true, isValidated: true,
+      fullName,
+      email: normalizedEmail,
+      phone,
+      passwordHash,
+      role: role || "MOTHER",
+      state,
+      city,
+      isActive: true,
+      isValidated: true,
     });
 
     await Otp.deleteOne({ _id: validatedRecord._id });
 
     return res.status(201).json({
       success: true,
-      message: "Account created",
+      message: "Email verified and account created",
       user: {
-        id: user._id, fullName: user.fullName, email: user.email, phone: user.phone,
-        role: user.role, state: user.state, city: user.city,
+        id: user._id,
+        fullName: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        state: user.state,
+        city: user.city,
       },
     });
   } catch (error) {
@@ -249,30 +209,25 @@ export const verifySignup = async (req, res) => {
 };
 
 // ==========================================
-// 3. LOGIN
+// 3. LOGIN — email + password, no OTP
 // ==========================================
 export const loginUser = async (req, res) => {
   try {
-    const { identifier, password } = req.body;
-    if (!identifier || !password) {
-      return res.status(400).json({ success: false, message: "Identifier and password are required" });
+    const { email, password } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ success: false, message: "Email and password are required" });
     }
 
-    const trimmed = identifier.trim();
-    const isEmail = trimmed.includes("@");
-    const query = isEmail
-      ? { email: trimmed.toLowerCase() }
-      : { phone: normalizePhone(trimmed) };
-
-    const user = await User.findOne(query).select("+passwordHash");
-    if (!user) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail }).select("+passwordHash");
+    if (!user) return res.status(401).json({ success: false, message: "Invalid email or password" });
     if (!user.isActive) return res.status(403).json({ success: false, message: "Your account has been deactivated." });
     if (user.role === "HEALTH_WORKER" && !user.isValidated) {
       return res.status(403).json({ success: false, message: "Your account is pending validation by your facility." });
     }
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-    if (!isPasswordValid) return res.status(401).json({ success: false, message: "Invalid credentials" });
+    if (!isPasswordValid) return res.status(401).json({ success: false, message: "Invalid email or password" });
 
     const token = jwt.sign(
       { userId: user._id.toString(), role: user.role },
@@ -285,8 +240,14 @@ export const loginUser = async (req, res) => {
       message: "Login successful",
       token,
       user: {
-        id: user._id, fullName: user.fullName, email: user.email, phone: user.phone,
-        role: user.role, facility: user.facility, state: user.state, city: user.city,
+        id: user._id,
+        fullName: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        facility: user.facility,
+        state: user.state,
+        city: user.city,
       },
     });
   } catch (error) {
@@ -296,60 +257,40 @@ export const loginUser = async (req, res) => {
 };
 
 // ==========================================
-// 4. FORGOT PASSWORD — email OR phone
+// 4. FORGOT PASSWORD — email only
 // ==========================================
 export const forgotPassword = async (req, res) => {
   try {
-    const { identifier } = req.body;
-    if (!identifier || !identifier.trim()) {
-      return res.status(400).json({ success: false, message: "Email or phone is required" });
-    }
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ success: false, message: "Email is required" });
 
-    const trimmed = identifier.trim();
-    const isEmail = trimmed.includes("@");
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
 
-    const query = isEmail
-      ? { email: trimmed.toLowerCase() }
-      : { phone: normalizePhone(trimmed) };
-
-    const user = await User.findOne(query);
-
-    // Always return 200 to prevent enumeration
+    // Always return success to prevent enumeration
     if (!user || !user.isActive) {
       return res.status(200).json({
         success: true,
-        message: "If an account exists, a reset code has been sent.",
+        message: "If an account exists with that email, a reset code has been sent.",
       });
     }
 
-    // Clear prior reset OTPs for both identifiers
-    await Otp.deleteMany({ email: user.email, purpose: "RESET_PASSWORD" });
-    await Otp.deleteMany({ phone: user.phone, purpose: "RESET_PASSWORD" });
+    await Otp.deleteMany({ email: normalizedEmail, purpose: "RESET_PASSWORD" });
 
     const otp = generateOtp();
-    const channel = isEmail ? "EMAIL" : "PHONE";
-
     await Otp.create({
-      email: user.email,
-      phone: user.phone,
+      email: normalizedEmail,
       purpose: "RESET_PASSWORD",
-      channel,
       otpHash: hashOtp(otp),
       userId: user._id,
       expiresAt: new Date(Date.now() + 15 * 60 * 1000),
     });
 
-    if (isEmail) {
-      await sendOtpEmail(user.email, user.fullName, otp, "RESET_PASSWORD");
-    } else {
-      await sendSms(user.phone, otp, "RESET_PASSWORD");
-    }
+    await sendOtpEmail(normalizedEmail, user.fullName, otp, "RESET_PASSWORD");
 
     return res.status(200).json({
       success: true,
-      message: isEmail
-        ? "If an account exists, a reset code has been sent to that email."
-        : "If an account exists, a reset code has been sent to that phone.",
+      message: "If an account exists with that email, a reset code has been sent.",
     });
   } catch (error) {
     console.error("Forgot password error:", error);
@@ -358,35 +299,23 @@ export const forgotPassword = async (req, res) => {
 };
 
 // ==========================================
-// 5. RESET PASSWORD — email OR phone, verify OTP + set new password
+// 5. RESET PASSWORD
 // ==========================================
 export const resetPassword = async (req, res) => {
   try {
-    const { identifier, otp, newPassword } = req.body;
-    if (!identifier || !otp || !newPassword) {
-      return res.status(400).json({ success: false, message: "Identifier, code, and new password are required" });
+    const { email, otp, newPassword } = req.body;
+    if (!email || !otp || !newPassword) {
+      return res.status(400).json({ success: false, message: "Email, code, and new password are required" });
     }
 
-    const trimmed = identifier.trim();
-    const isEmail = trimmed.includes("@");
-
-    const query = isEmail
-      ? { email: trimmed.toLowerCase() }
-      : { phone: normalizePhone(trimmed) };
-
-    const user = await User.findOne(query);
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
     if (!user) return res.status(404).json({ success: false, message: "Invalid reset request" });
 
-    // Password policy
     const policyError = validatePassword(newPassword, { email: user.email, fullName: user.fullName });
     if (policyError) return res.status(400).json({ success: false, message: policyError });
 
-    // Find OTP record by the identifier used
-    const otpQuery = isEmail
-      ? { email: trimmed.toLowerCase(), purpose: "RESET_PASSWORD" }
-      : { phone: normalizePhone(trimmed), purpose: "RESET_PASSWORD" };
-
-    const record = await Otp.findOne(otpQuery);
+    const record = await Otp.findOne({ email: normalizedEmail, purpose: "RESET_PASSWORD" });
     const { record: validatedRecord, error, status } = await validateOtpRecord(record, otp);
     if (error) return res.status(status).json({ success: false, message: error });
 
@@ -404,7 +333,7 @@ export const resetPassword = async (req, res) => {
 };
 
 // ==========================================
-// 6-10. GET CURRENT USER, MOTHERS, ETC. (unchanged from previous batch)
+// 6-10. GET CURRENT USER, MOTHERS, ETC.
 // ==========================================
 export const getCurrentUser = async (req, res) => {
   try {
