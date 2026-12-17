@@ -4,7 +4,7 @@ const userSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true, unique: true },
-    phone: { type: String, trim: true, sparse: true, unique: true }, // optional — for WhatsApp/profile only
+    phone: { type: String, trim: true }, // optional — no unique/sparse here
     passwordHash: { type: String, required: true },
     role: {
       type: String,
@@ -18,6 +18,15 @@ const userSchema = new mongoose.Schema(
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }
+);
+
+// Correct: partial unique index — only enforce uniqueness when phone is a real string
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { phone: { $type: "string" } },
+  }
 );
 
 export default mongoose.model("User", userSchema);
