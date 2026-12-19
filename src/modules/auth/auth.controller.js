@@ -354,16 +354,28 @@ export const getCurrentUser = async (req, res) => {
 
 export const getAllMothers = async (req, res) => {
   try {
-    const mothers = await User.find({ role: "MOTHER" }).select("-passwordHash").sort({ createdAt: -1 });
+    const mothers = await User.find({ role: "MOTHER" })
+      .select("-passwordHash")
+      .sort({ createdAt: -1 });
+
+    // Populate facility name for each mother
     const formattedMothers = await Promise.all(
       mothers.map(async (mother) => {
         let facilityInfo = null;
-        if (mother.facility) facilityInfo = await Facility.findById(mother.facility).select("name");
+        if (mother.facility) {
+          facilityInfo = await Facility.findById(mother.facility).select("name");
+        }
         return { ...mother._doc, facility: facilityInfo };
       })
     );
-    return res.status(200).json({ success: true, count: formattedMothers.length, mothers: formattedMothers });
+
+    return res.status(200).json({
+      success: true,
+      count: formattedMothers.length,
+      mothers: formattedMothers,
+    });
   } catch (error) {
+    console.error("Get all mothers error:", error);
     return res.status(500).json({ success: false, message: "Unable to fetch mothers" });
   }
 };
