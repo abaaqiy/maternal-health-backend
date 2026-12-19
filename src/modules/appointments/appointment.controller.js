@@ -8,7 +8,6 @@ import Conversation from "../messaging/conversation.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from '@getbrevo/brevo';
 
-// --- EMAIL CONFIGURATION ---
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
@@ -46,24 +45,17 @@ const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facili
   }
 };
 
-// ==========================================
-// APPOINTMENT CONTROLLERS
-// ==========================================
-
-// 1. Mother requests an appointment (no doctor required)
+// 1. Mother requests an appointment
 export const createAppointment = async (req, res) => {
   try {
     const { facilityId, scheduledAt, durationMinutes, reason } = req.body;
-
     if (!facilityId || !scheduledAt || !reason || !reason.trim()) {
       return res.status(400).json({ success: false, message: "Facility, date, and reason are required." });
     }
-
     const appointmentDate = new Date(scheduledAt);
     if (Number.isNaN(appointmentDate.getTime()) || appointmentDate <= new Date()) {
       return res.status(400).json({ success: false, message: "Appointment must be in the future" });
     }
-
     const facility = await Facility.findOne({ _id: facilityId, isActive: true });
     if (!facility) return res.status(404).json({ success: false, message: "Active facility not found" });
 
@@ -123,14 +115,14 @@ export const getMyAppointments = async (req, res) => {
   }
 };
 
-// 4. Healthcare worker views assigned appointments — PHONE IS POPULATED
+// 4. Healthcare worker views assigned appointments
 export const getWorkerAppointments = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
     if (!worker) return res.status(200).json({ success: true, count: 0, appointments: [] });
 
     const appointments = await Appointment.find({ healthcareWorker: worker._id })
-      .populate("mother", "fullName email phone")   // <-- phone needed for WhatsApp reminder
+      .populate("mother", "fullName email phone")
       .populate("facility", "name address phone")
       .sort({ scheduledAt: 1 });
 
@@ -168,6 +160,7 @@ export const updateAppointmentStatus = async (req, res) => {
           await Conversation.create({
             mother: appointment.mother._id,
             healthcareWorker: appointment.healthcareWorker._id,
+            status: "ASSIGNED_DOCTOR",
           });
         }
       } catch (chatErr) {
@@ -202,6 +195,18 @@ export const updateAppointmentStatus = async (req, res) => {
       }
     }
 
+    // ---- Mark conversation DONE when appointment is ATTENDED ----
+    if (status === "ATTENDED") {
+      try {
+        await Conversation.findOneAndUpdate(
+          { mother: appointment.mother._id, healthcareWorker: appointment.healthcareWorker._id },
+          { $set: { status: "DONE" } }
+        );
+      } catch (err) {
+        console.error("Conversation DONE update failed:", err.message);
+      }
+    }
+
     return res.status(200).json({ success: true, message: `Appointment ${status.toLowerCase()}`, appointment });
   } catch (error) {
     console.error("Update status error:", error);
@@ -233,18 +238,14 @@ export const respondToWorkerAppointment = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
-
     const allowedStatuses = ["ACCEPTED", "REJECTED", "CANCELLED"];
     if (!allowedStatuses.includes(status)) {
       return res.status(400).json({ success: false, message: "Invalid status" });
     }
-
     const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
-
     appointment.status = status;
     await appointment.save();
-
     return res.status(200).json({ success: true, message: "Responded", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to respond" });
@@ -257,14 +258,11 @@ export const cancelAppointment = async (req, res) => {
     const { id } = req.params;
     const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
-
     if (!["PENDING", "ASSIGNED", "ACCEPTED"].includes(appointment.status)) {
       return res.status(400).json({ success: false, message: `Cannot cancel an appointment with status ${appointment.status}` });
     }
-
     appointment.status = "CANCELLED";
     await appointment.save();
-
     return res.status(200).json({ success: true, message: "Cancelled", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to cancel" });
@@ -279,7 +277,6 @@ export const getAllAppointments = async (req, res) => {
       .populate({ path: "healthcareWorker", populate: { path: "user", select: "fullName" } })
       .populate("facility", "name")
       .sort({ scheduledAt: -1 });
-
     return res.status(200).json({ success: true, count: appointments.length, appointments });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
@@ -293,7 +290,6 @@ export const sendDailyReminders = async () => {
     const today = new Date();
     const startOfDay = new Date(today.setHours(0, 0, 0, 0));
     const endOfDay = new Date(today.setHours(23, 59, 59, 999));
-
     const appointments = await Appointment.find({
       scheduledAt: { $gte: startOfDay, $lte: endOfDay },
       status: "ACCEPTED",
@@ -306,12 +302,10 @@ export const sendDailyReminders = async () => {
       console.log("[Cron] No appointments for today. No reminders sent.");
       return;
     }
-
     console.log(`[Cron] Found ${appointments.length} appointments for today. Sending emails...`);
 
     for (const apt of appointments) {
       if (!apt.mother?.email) continue;
-
       const dateStr = new Date(apt.scheduledAt).toLocaleDateString();
       const timeStr = new Date(apt.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
       const doctorName = apt.healthcareWorker?.user?.fullName || "your doctor";
@@ -347,7 +341,6 @@ export const sendDailyReminders = async () => {
           html: emailHtml,
         });
       }
-
       console.log(`[Cron] Reminder sent to ${apt.mother.email}`);
     }
   } catch (error) {
