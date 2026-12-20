@@ -196,7 +196,7 @@ export const registerUser = async (req, res) => {
 };
 
 // ==========================================
-// 2. VERIFY SIGNUP — creates account + returns JWT for auto-login
+// 2. VERIFY SIGNUP — creates account + returns JWT + populated facility
 // ==========================================
 export const verifySignup = async (req, res) => {
   try {
@@ -240,7 +240,7 @@ export const verifySignup = async (req, res) => {
       if (facility) finalFacility = facility._id;
     }
 
-    const user = await User.create({
+    const created = await User.create({
       fullName: fullName.trim(),
       email: normalizedEmail,
       phone: cleanStr(phone),
@@ -255,6 +255,8 @@ export const verifySignup = async (req, res) => {
     });
 
     await Otp.deleteOne({ _id: validatedRecord._id });
+
+    const user = await User.findById(created._id).populate("facility", "name address city state");
 
     const token = jwt.sign(
       { userId: user._id.toString(), role: user.role },
@@ -283,7 +285,7 @@ export const verifySignup = async (req, res) => {
 };
 
 // ==========================================
-// 3. LOGIN — email + password, no OTP
+// 3. LOGIN — email + password, no OTP (facility populated)
 // ==========================================
 export const loginUser = async (req, res) => {
   try {
@@ -293,7 +295,10 @@ export const loginUser = async (req, res) => {
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail }).select("+passwordHash");
+    const user = await User.findOne({ email: normalizedEmail })
+      .select("+passwordHash")
+      .populate("facility", "name address city state");
+
     if (!user) return res.status(401).json({ success: false, message: "Invalid email or password" });
     if (!user.isActive) return res.status(403).json({ success: false, message: "Your account has been deactivated." });
     if (user.role === "HEALTH_WORKER" && !user.isValidated) {
@@ -401,7 +406,7 @@ export const resetPassword = async (req, res) => {
 // ==========================================
 export const getCurrentUser = async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId).populate("facility", "name address");
+    const user = await User.findById(req.user.userId).populate("facility", "name address city state");
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
     if (!user.isActive) return res.status(403).json({ success: false, message: "Your account is inactive" });
     return res.status(200).json({ success: true, user: userResponse(user) });
@@ -411,24 +416,22 @@ export const getCurrentUser = async (req, res) => {
 };
 
 // ==========================================
-// 7. GET ALL MOTHERS (Platform Admin)
+// 7. GET ALL MOTHERS (Platform Admin) — populated facility
 // ==========================================
 export const getAllMothers = async (req, res) => {
   try {
-    const mothers = await User.find({ role: "MOTHER" }).select("-passwordHash").sort({ createdAt: -1 });
+    const mothers = await User.find({ role: "MOTHER" })
+      .select("-passwordHash")
+      .populate("facility", "name address city state")
+      .sort({ createdAt: -1 });
 
-    const formattedMothers = await Promise.all(
-      mothers.map(async (mother) => {
-        let facilityInfo = null;
-        if (mother.facility) {
-          facilityInfo = await Facility.findById(mother.facility).select("name");
-        }
-        return { ...mother._doc, facility: facilityInfo };
-      })
-    );
-
-    return res.status(200).json({ success: true, count: formattedMothers.length, mothers: formattedMothers });
+    return res.status(200).json({
+      success: true,
+      count: mothers.length,
+      mothers,
+    });
   } catch (error) {
+    console.error("Get all mothers error:", error);
     return res.status(500).json({ success: false, message: "Unable to fetch mothers" });
   }
 };
@@ -442,19 +445,27 @@ export const assignMotherToFacility = async (req, res) => {
     if (!mongoose.isValidObjectId(facilityId)) {
       return res.status(400).json({ success: false, message: "Invalid facility ID" });
     }
+
+    const facility = await Facility.findOne({ _id: facilityId, isActive: true });
+    if (!facility) {
+      return res.status(404).json({ success: false, message: "Facility not found or inactive" });
+    }
+
     const mother = await User.findOneAndUpdate(
       { _id: req.params.id, role: "MOTHER" },
-      { facility: facilityId },
-      { returnDocument: "after" }
-    );
+      { facility: facility._id },
+      { new: true }
+    ).populate("facility", "name address city state");
+
     if (!mother) return res.status(404).json({ success: false, message: "Mother not found" });
-    const facility = await Facility.findById(facilityId).select("name");
+
     return res.status(200).json({
       success: true,
       message: "Mother assigned successfully",
-      mother: { ...mother._doc, facility },
+      mother: { ...mother._doc, facility: mother.facility },
     });
   } catch (error) {
+    console.error("Assign mother error:", error);
     return res.status(500).json({ success: false, message: "Unable to assign mother" });
   }
 };
@@ -473,7 +484,7 @@ export const deleteMother = async (req, res) => {
 };
 
 // ==========================================
-// 10. UPDATE USER PROFILE — onboarding fields + facility
+// 10. UPDATE USER PROFILE — onboarding fields + facility (editable by patient)
 // ==========================================
 export const updateUserProfile = async (req, res) => {
   try {
@@ -536,7 +547,7 @@ export const updateUserProfile = async (req, res) => {
 
     await user.save();
 
-    const refreshed = await User.findById(user._id).populate("facility", "name address");
+    const refreshed = await User.findById(user._id).populate("facility", "name address city state");
 
     return res.status(200).json({
       success: true,
