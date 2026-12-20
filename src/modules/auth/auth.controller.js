@@ -480,6 +480,22 @@ export const updateUserProfile = async (req, res) => {
     if (state !== undefined) user.state = state;
     if (city !== undefined) user.city = city;
 
+    // Inside verifySignup, right after `const user = await User.create({ ... });`
+const token = jwt.sign(
+  { userId: user._id.toString(), role: user.role },
+  process.env.JWT_SECRET,
+  { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
+);
+
+await Otp.deleteOne({ _id: validatedRecord._id });
+
+return res.status(201).json({
+  success: true,
+  message: "Email verified and account created",
+  token,
+  user: userResponse(user),
+});
+
     // --- Onboarding / profile fields (whitelisted) ---
     const allowedScalars = [
       "status",
