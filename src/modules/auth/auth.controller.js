@@ -85,6 +85,13 @@ const validateOtpRecord = async (record, otp) => {
   return { record };
 };
 
+// Helper to sanitize optional strings so Mongoose doesn't throw 500s
+const cleanStr = (val) => {
+  if (typeof val !== "string") return undefined;
+  const t = val.trim();
+  return t === "" ? undefined : t;
+};
+
 const userResponse = (user) => ({
   id: user._id,
   fullName: user.fullName,
@@ -97,17 +104,14 @@ const userResponse = (user) => ({
   status: user.status,
   age: user.age,
   maternalStatus: user.maternalStatus,
+  weeksPregnant: user.weeksPregnant,
+  hasPriorBirth: user.hasPriorBirth,
+  lastBirthDate: user.lastBirthDate,
+  firstVisit: user.firstVisit,
   preferredChannel: user.preferredChannel,
   healthTopics: user.healthTopics,
   onboardingComplete: user.onboardingComplete,
 });
-
-// Helper to sanitize optional strings
-const cleanStr = (val) => {
-  if (typeof val !== "string") return undefined;
-  const t = val.trim();
-  return t === "" ? undefined : t;
-};
 
 // ==========================================
 // 1. SIGNUP — send OTP (patients only)
@@ -193,7 +197,7 @@ export const registerUser = async (req, res) => {
 };
 
 // ==========================================
-// 2. VERIFY SIGNUP — creates the account with optional facility
+// 2. VERIFY SIGNUP — creates account + returns JWT for auto-login
 // ==========================================
 export const verifySignup = async (req, res) => {
   try {
@@ -230,7 +234,6 @@ export const verifySignup = async (req, res) => {
       return res.status(400).json({ success: false, message: "Signup session expired. Please sign up again." });
     }
 
-    // Confirm the facility still exists & is active
     let finalFacility = undefined;
     const cleanFacilityId = cleanStr(facilityId);
     if (cleanFacilityId && mongoose.isValidObjectId(cleanFacilityId)) {
@@ -238,28 +241,33 @@ export const verifySignup = async (req, res) => {
       if (facility) finalFacility = facility._id;
     }
 
-    const cleanedPhone = cleanStr(phone);
-    const cleanedStatus = cleanStr(signupStatus) || null;
-
     const user = await User.create({
       fullName: fullName.trim(),
       email: normalizedEmail,
-      phone: cleanedPhone,
+      phone: cleanStr(phone),
       passwordHash,
       role: role || "MOTHER",
       state: cleanStr(state),
       city: cleanStr(city),
       facility: finalFacility,
-      status: cleanedStatus,
+      status: cleanStr(signupStatus) || null,
       isActive: true,
       isValidated: true,
     });
 
     await Otp.deleteOne({ _id: validatedRecord._id });
 
+    // Issue JWT immediately so VerifyOtpPage can auto-login and route to onboarding
+    const token = jwt.sign(
+      { userId: user._id.toString(), role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
+    );
+
     return res.status(201).json({
       success: true,
       message: "Email verified and account created",
+      token,
       user: userResponse(user),
     });
   } catch (error) {
@@ -467,7 +475,7 @@ export const deleteMother = async (req, res) => {
 };
 
 // ==========================================
-// 10. UPDATE USER PROFILE — supports facility reassignment + onboarding fields
+// 10. UPDATE USER PROFILE — onboarding fields + facility
 // ==========================================
 export const updateUserProfile = async (req, res) => {
   try {
@@ -475,32 +483,20 @@ export const updateUserProfile = async (req, res) => {
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
 
-    if (fullName) user.fullName = fullName;
-    if (phone) user.phone = phone;
-    if (state !== undefined) user.state = state;
-    if (city !== undefined) user.city = city;
+    if (fullName) user.fullName = fullName.trim();
+    if (phone) user.phone = cleanStr(phone);
+    if (state !== undefined) user.state = cleanStr(state);
+    if (city !== undefined) user.city = cleanStr(city);
 
-    // Inside verifySignup, right after `const user = await User.create({ ... });`
-const token = jwt.sign(
-  { userId: user._id.toString(), role: user.role },
-  process.env.JWT_SECRET,
-  { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
-);
-
-await Otp.deleteOne({ _id: validatedRecord._id });
-
-return res.status(201).json({
-  success: true,
-  message: "Email verified and account created",
-  token,
-  user: userResponse(user),
-});
-
-    // --- Onboarding / profile fields (whitelisted) ---
+    // Onboarding fields (whitelisted)
     const allowedScalars = [
       "status",
       "age",
       "maternalStatus",
+      "weeksPregnant",
+      "hasPriorBirth",
+      "lastBirthDate",
+      "firstVisit",
       "preferredChannel",
       "onboardingComplete",
     ];
@@ -553,6 +549,10 @@ return res.status(201).json({
     if (error.name === "ValidationError") {
       const firstMsg = Object.values(error.errors || {})[0]?.message || error.message;
       return res.status(400).json({ success: false, message: firstMsg });
+    }
+    if (error.code === 11000) {
+      const field = Object.keys(error.keyPattern || {})[0] || "field";
+      return res.status(409).json({ success: false, message: `This ${field} is already registered.` });
     }
     return res.status(500).json({ success: false, message: "Unable to update profile" });
   }

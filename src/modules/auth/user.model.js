@@ -13,17 +13,17 @@ const userSchema = new mongoose.Schema(
     },
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility" },
     state: { type: String, trim: true },
-    city: { type: String, trim: true },
+    city: { type: String, trim: true }, // Stores LGA from signup/profile
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
 
-    // --- Signup / onboarding profile fields ---
+    // --- Signup & Onboarding Profile Fields ---
     status: {
       type: String,
       enum: ["Pregnant", "Nursing Mother", null],
       default: null,
     },
-    age: { type: Number, min: 12, max: 60 },
+    age: { type: Number, min: 12, max: 80 },
     maternalStatus: {
       type: String,
       enum: [
@@ -35,6 +35,10 @@ const userSchema = new mongoose.Schema(
       ],
       default: null,
     },
+    weeksPregnant: { type: Number, min: 1, max: 42 },
+    hasPriorBirth: { type: Boolean, default: false },
+    lastBirthDate: { type: String, default: null },
+    firstVisit: { type: String, enum: ["yes", "no", null], default: null },
     preferredChannel: {
       type: String,
       enum: ["SMS", "Email", "WhatsApp", "Phone call", null],
