@@ -19,6 +19,22 @@ const brevo = new BrevoClient({
   apiKey: process.env.BREVO_API_KEY || "dummy_key_to_prevent_crash_if_missing",
 });
 
+const DAY_NAMES = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
+
+function timeToMinutes(t) {
+  if (!t) return 0;
+  const [h, m] = String(t).split(":").map((n) => parseInt(n, 10));
+  return (isNaN(h) ? 0 : h) * 60 + (isNaN(m) ? 0 : m);
+}
+
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
   try {
     await brevo.transactionalEmails.sendTransacEmail({
@@ -54,7 +70,16 @@ export const createAppointment = async (req, res) => {
     console.log("[createAppointment] body:", JSON.stringify(req.body));
     console.log("[createAppointment] user:", JSON.stringify(req.user));
 
-    const { facilityId, healthcareWorkerId, scheduledAt, durationMinutes, reason } = req.body;
+    const {
+      facilityId,
+      healthcareWorkerId,
+      doctorId,
+      scheduledAt,
+      durationMinutes,
+      reason,
+    } = req.body;
+
+    const resolvedWorkerInput = healthcareWorkerId || doctorId;
 
     if (!scheduledAt || !reason || !reason.trim()) {
       return res.status(400).json({
@@ -63,7 +88,7 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    if (!facilityId && !healthcareWorkerId) {
+    if (!facilityId && !resolvedWorkerInput) {
       return res.status(400).json({
         success: false,
         message: "Please select a facility or a doctor.",
@@ -79,7 +104,7 @@ export const createAppointment = async (req, res) => {
     }
 
     let resolvedFacilityId = facilityId;
-    let resolvedWorkerId = healthcareWorkerId;
+    let resolvedWorkerId = resolvedWorkerInput;
 
     if (!resolvedFacilityId && resolvedWorkerId) {
       if (!mongoose.isValidObjectId(resolvedWorkerId)) {
@@ -108,20 +133,61 @@ export const createAppointment = async (req, res) => {
       if (!mongoose.isValidObjectId(resolvedWorkerId)) {
         return res.status(400).json({ success: false, message: "Invalid doctor ID." });
       }
+
       const worker = await HealthcareWorker.findOne({
         _id: resolvedWorkerId,
         facility: resolvedFacilityId,
-      });
+      }).populate("user", "fullName isActive");
+
       if (!worker) {
         return res.status(404).json({
           success: false,
           message: "The selected doctor is not available at this facility.",
         });
       }
+
+      if (worker.user && worker.user.isActive === false) {
+        return res.status(400).json({
+          success: false,
+          message: "The selected doctor's account is inactive.",
+        });
+      }
+
       if (!worker.isVerified) {
         return res.status(400).json({
           success: false,
           message: "The selected doctor is not yet verified. Please pick another doctor.",
+        });
+      }
+
+      // ---- SYNC: Doctor availability status ----
+      if (worker.availabilityStatus !== "AVAILABLE") {
+        return res.status(400).json({
+          success: false,
+          message:
+            "This doctor is currently marked unavailable for appointments. Please pick another doctor or time.",
+        });
+      }
+
+      // ---- SYNC: Doctor working hours ----
+      const dayKey = DAY_NAMES[appointmentDate.getDay()];
+      const daySchedule = worker.workingHours?.[dayKey];
+
+      if (!daySchedule || !daySchedule.isAvailable) {
+        return res.status(400).json({
+          success: false,
+          message: `The selected doctor does not work on ${dayKey}. Please pick another day.`,
+        });
+      }
+
+      const apptMinutes = appointmentDate.getHours() * 60 + appointmentDate.getMinutes();
+      const startMin = timeToMinutes(daySchedule.start);
+      const endMin = timeToMinutes(daySchedule.end);
+
+      if (apptMinutes < startMin || apptMinutes >= endMin) {
+        return res.status(400).json({
+          success: false,
+          message: `Selected time is outside the doctor's working hours (${daySchedule.start}–${daySchedule.end}) on ${dayKey}.`,
         });
       }
     } else {
@@ -194,6 +260,13 @@ export const createWorkerAppointment = async (req, res) => {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId, isVerified: true });
     if (!worker) return res.status(404).json({ success: false, message: "Worker profile not found" });
 
+    if (worker.availabilityStatus !== "AVAILABLE") {
+      return res.status(400).json({
+        success: false,
+        message: "You are currently marked unavailable. Set yourself to AVAILABLE before scheduling.",
+      });
+    }
+
     const appointment = await Appointment.create({
       mother: motherId,
       healthcareWorker: worker._id,
@@ -256,7 +329,6 @@ export const updateAppointmentStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
 
-    // Facility Admin assignment is final. Doctors only finalise outcomes.
     const allowedFromDoctor = ["ATTENDED", "MISSED", "REJECTED"];
     if (!allowedFromDoctor.includes(status)) {
       return res.status(400).json({

@@ -12,14 +12,23 @@ export const getHealthcareWorkers = async (req, res) => {
     const filter = {};
     if (req.query.facility) {
       filter.facility = req.query.facility;
+    } else if (req.query.facilityId) {
+      filter.facility = req.query.facilityId;
     }
 
     const workers = await HealthcareWorker.find(filter)
+      .select("user facility specialty professionalRole availabilityStatus workingHours isVerified")
       .populate("user", "fullName email phone isActive")
       .populate("facility", "name address")
       .sort({ createdAt: -1 });
 
-    return res.status(200).json({ success: true, count: workers.length, workers });
+    const activeWorkers = workers.filter((w) => w.user?.isActive !== false);
+
+    return res.status(200).json({
+      success: true,
+      count: activeWorkers.length,
+      workers: activeWorkers,
+    });
   } catch (error) {
     console.error("Get healthcare workers error:", error);
     return res.status(500).json({ success: false, message: "Unable to retrieve workers" });
@@ -236,6 +245,10 @@ export const updateWorkerAvailability = async (req, res) => {
 export const updateMyAvailability = async (req, res) => {
   try {
     const { availabilityStatus } = req.body;
+    if (!["AVAILABLE", "UNAVAILABLE"].includes(availabilityStatus)) {
+      return res.status(400).json({ success: false, message: "Invalid availability status" });
+    }
+
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
     if (!worker) return res.status(404).json({ success: false, message: "Worker profile not found" });
 
