@@ -4,7 +4,7 @@ const userSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true, unique: true },
-    phone: { type: String, trim: true }, // optional — no unique/sparse here
+    phone: { type: String, trim: true },
     passwordHash: { type: String, required: true },
     role: {
       type: String,
@@ -17,29 +17,27 @@ const userSchema = new mongoose.Schema(
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
 
-    // --- Onboarding / profile fields ---
-    // Signup-level status (from SignUpPage): Pregnant / Nursing Mother
+    // --- Signup / onboarding profile fields ---
     status: {
       type: String,
       enum: ["Pregnant", "Nursing Mother", null],
       default: null,
     },
     age: { type: Number, min: 12, max: 60 },
-    // Onboarding Step 2 status (4-option select)
     maternalStatus: {
       type: String,
       enum: [
-        "CURRENTLY_PREGNANT",
-        "RECENTLY_GIVEN_BIRTH",
-        "CURRENTLY_BREASTFEEDING",
-        "PREGNANT_AND_BREASTFEEDING",
+        "Currently Pregnant",
+        "Recently given birth",
+        "Currently Breastfeeding",
+        "Pregnant and Breastfeeding",
         null,
       ],
       default: null,
     },
     preferredChannel: {
       type: String,
-      enum: ["SMS", "EMAIL", "WHATSAPP", "PHONE_CALL", null],
+      enum: ["SMS", "Email", "WhatsApp", "Phone call", null],
       default: null,
     },
     healthTopics: { type: [String], default: [] },
@@ -48,7 +46,6 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Correct: partial unique index — only enforce uniqueness when phone is a real string
 userSchema.index(
   { phone: 1 },
   {
