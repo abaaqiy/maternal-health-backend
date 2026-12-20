@@ -63,6 +63,59 @@ export const getMyProfile = async (req, res) => {
   }
 };
 
+// 3b. Update the logged-in doctor's OWN profile
+export const updateMyProfile = async (req, res) => {
+  try {
+    const { fullName, phone, specialty, availabilityStatus } = req.body || {};
+
+    const worker = await HealthcareWorker.findOne({ user: req.user.userId });
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Worker profile not found" });
+    }
+
+    if (specialty !== undefined) {
+      worker.specialty = specialty ? String(specialty).trim() : undefined;
+    }
+
+    if (availabilityStatus !== undefined) {
+      if (!["AVAILABLE", "UNAVAILABLE"].includes(availabilityStatus)) {
+        return res.status(400).json({ success: false, message: "Invalid availability status" });
+      }
+      worker.availabilityStatus = availabilityStatus;
+    }
+
+    await worker.save();
+
+    if (fullName !== undefined || phone !== undefined) {
+      const user = await User.findById(worker.user);
+      if (user) {
+        if (fullName !== undefined && fullName.trim()) user.fullName = fullName.trim();
+        if (phone !== undefined) {
+          const cleaned = String(phone).trim();
+          user.phone = cleaned === "" ? undefined : cleaned;
+        }
+        await user.save();
+      }
+    }
+
+    const populated = await HealthcareWorker.findById(worker._id)
+      .populate("user", "fullName email phone isActive")
+      .populate("facility", "name address");
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated successfully",
+      worker: populated,
+    });
+  } catch (error) {
+    console.error("Update my profile error:", error);
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: "This phone number is already in use." });
+    }
+    return res.status(500).json({ success: false, message: "Unable to update profile" });
+  }
+};
+
 // 4. Create a healthcare worker profile (Platform Admin path)
 export const createHealthcareWorker = async (req, res) => {
   try {
@@ -247,7 +300,6 @@ export const deleteHealthcareWorker = async (req, res) => {
     const worker = await HealthcareWorker.findById(req.params.id);
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
-    // Cascade cleanup
     const conversationIds = await Conversation.find({
       healthcareWorker: worker._id,
     }).distinct("_id");
@@ -268,7 +320,7 @@ export const deleteHealthcareWorker = async (req, res) => {
   }
 };
 
-// Helper: validate working hours — strict validation for the save path
+// Helper: validate working hours
 const validateWorkingHours = (workingHours) => {
   if (!workingHours || typeof workingHours !== "object") {
     return "workingHours must be an object";
@@ -278,8 +330,8 @@ const validateWorkingHours = (workingHours) => {
 
   for (const day of validDays) {
     const entry = workingHours[day];
-    if (!entry) continue; // absent is OK, defaults will apply
-    if (!entry.isAvailable) continue; // times irrelevant when inactive
+    if (!entry) continue;
+    if (!entry.isAvailable) continue;
 
     if (!entry.start || !timeRegex.test(entry.start)) {
       return `${day}: start must be a valid HH:MM time`;
@@ -294,7 +346,7 @@ const validateWorkingHours = (workingHours) => {
   return null;
 };
 
-// 11. Update working hours (Doctor) — strict validation, returns clean errors
+// 11. Update working hours (Doctor)
 export const updateWorkingHours = async (req, res) => {
   try {
     const { workingHours } = req.body;
@@ -309,7 +361,6 @@ export const updateWorkingHours = async (req, res) => {
       return res.status(404).json({ success: false, message: "Worker not found" });
     }
 
-    // Build a clean workingHours object — only the 7 standard days
     const validDays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
     const cleanSchedule = {};
     for (const day of validDays) {

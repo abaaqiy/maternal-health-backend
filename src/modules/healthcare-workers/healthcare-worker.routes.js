@@ -4,6 +4,7 @@ import {
   getHealthcareWorkers,
   getHealthcareWorkerById,
   getMyProfile,
+  updateMyProfile,
   updateHealthcareWorker,
   updateWorkerAvailability,
   updateMyAvailability,
@@ -27,6 +28,7 @@ router.post("/", authenticateUser, authorizeRoles("ADMIN"), createHealthcareWork
 // 2. DOCTOR — own profile + operations (must come BEFORE /:id)
 // ==========================================
 router.get("/me", authenticateUser, authorizeRoles("HEALTH_WORKER"), getMyProfile);
+router.patch("/me", authenticateUser, authorizeRoles("HEALTH_WORKER"), updateMyProfile);
 router.patch("/me/availability", authenticateUser, authorizeRoles("HEALTH_WORKER"), updateMyAvailability);
 router.patch("/me/working-hours", authenticateUser, authorizeRoles("HEALTH_WORKER"), updateWorkingHours);
 router.get("/my-mothers", authenticateUser, authorizeRoles("HEALTH_WORKER"), getMyMothers);
