@@ -6,8 +6,9 @@ import User from "../auth/user.model.js";
 import Reminder from "../follow-ups/reminder.model.js";
 import Conversation from "../messaging/conversation.model.js";
 import nodemailer from "nodemailer";
-import { BrevoClient } from '@getbrevo/brevo';
+import { BrevoClient } from "@getbrevo/brevo";
 
+// --- EMAIL CONFIGURATION ---
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
@@ -15,7 +16,7 @@ const transporter = nodemailer.createTransport({
 });
 
 const brevo = new BrevoClient({
-  apiKey: process.env.BREVO_API_KEY || 'dummy_key_to_prevent_crash_if_missing',
+  apiKey: process.env.BREVO_API_KEY || "dummy_key_to_prevent_crash_if_missing",
 });
 
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
@@ -45,37 +46,161 @@ const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facili
   }
 };
 
-// 1. Mother requests an appointment
+// ==========================================
+// 1. CREATE APPOINTMENT — Mother requests (defensive)
+// ==========================================
 export const createAppointment = async (req, res) => {
   try {
-    const { facilityId, scheduledAt, durationMinutes, reason } = req.body;
-    if (!facilityId || !scheduledAt || !reason || !reason.trim()) {
-      return res.status(400).json({ success: false, message: "Facility, date, and reason are required." });
-    }
-    const appointmentDate = new Date(scheduledAt);
-    if (Number.isNaN(appointmentDate.getTime()) || appointmentDate <= new Date()) {
-      return res.status(400).json({ success: false, message: "Appointment must be in the future" });
-    }
-    const facility = await Facility.findOne({ _id: facilityId, isActive: true });
-    if (!facility) return res.status(404).json({ success: false, message: "Active facility not found" });
+    console.log("[createAppointment] body:", JSON.stringify(req.body));
+    console.log("[createAppointment] user:", JSON.stringify(req.user));
 
+    const { facilityId, healthcareWorkerId, scheduledAt, durationMinutes, reason } = req.body;
+
+    // ─── Required fields ─────────────────────────────────────
+    if (!scheduledAt || !reason || !reason.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "Date/time and reason are required to book an appointment.",
+      });
+    }
+
+    if (!facilityId && !healthcareWorkerId) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a facility or a doctor.",
+      });
+    }
+
+    // ─── Date validation ─────────────────────────────────────
+    const appointmentDate = new Date(scheduledAt);
+    if (Number.isNaN(appointmentDate.getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid date/time format.",
+      });
+    }
+    if (appointmentDate <= new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: "Appointment must be in the future.",
+      });
+    }
+
+    // ─── Resolve facility ────────────────────────────────────
+    let resolvedFacilityId = facilityId;
+    let resolvedWorkerId = healthcareWorkerId;
+
+    if (!resolvedFacilityId && resolvedWorkerId) {
+      if (!mongoose.isValidObjectId(resolvedWorkerId)) {
+        return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+      }
+      const workerDoc = await HealthcareWorker.findById(resolvedWorkerId).select("facility");
+      if (!workerDoc) {
+        return res.status(404).json({ success: false, message: "Doctor not found." });
+      }
+      resolvedFacilityId = workerDoc.facility;
+    }
+
+    if (!resolvedFacilityId || !mongoose.isValidObjectId(resolvedFacilityId)) {
+      return res.status(400).json({ success: false, message: "Invalid facility ID." });
+    }
+
+    // ─── Facility active check ───────────────────────────────
+    const facility = await Facility.findOne({ _id: resolvedFacilityId, isActive: true });
+    if (!facility) {
+      return res.status(404).json({
+        success: false,
+        message: "The selected facility is not available. Please pick another facility.",
+      });
+    }
+
+    // ─── Worker validation ───────────────────────────────────
+    if (resolvedWorkerId) {
+      if (!mongoose.isValidObjectId(resolvedWorkerId)) {
+        return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+      }
+      const worker = await HealthcareWorker.findOne({
+        _id: resolvedWorkerId,
+        facility: resolvedFacilityId,
+      });
+      if (!worker) {
+        return res.status(404).json({
+          success: false,
+          message: "The selected doctor is not available at this facility.",
+        });
+      }
+      if (!worker.isVerified) {
+        return res.status(400).json({
+          success: false,
+          message: "The selected doctor is not yet verified. Please pick another doctor.",
+        });
+      }
+    } else {
+      resolvedWorkerId = undefined;
+    }
+
+    // ─── Double-booking check ────────────────────────────────
+    if (resolvedWorkerId) {
+      const overlap = await Appointment.findOne({
+        healthcareWorker: resolvedWorkerId,
+        scheduledAt: appointmentDate,
+        status: { $in: ["PENDING", "ASSIGNED", "ACCEPTED"] },
+      });
+      if (overlap) {
+        return res.status(409).json({
+          success: false,
+          message: "This doctor is already booked at that time. Please choose a different slot.",
+        });
+      }
+    }
+
+    // ─── Create ──────────────────────────────────────────────
     const appointment = await Appointment.create({
       mother: req.user.userId,
-      facility: facilityId,
+      facility: resolvedFacilityId,
+      healthcareWorker: resolvedWorkerId,
       scheduledAt: appointmentDate,
       durationMinutes: durationMinutes || 30,
-      reason,
+      reason: reason.trim(),
       status: "PENDING",
+      initiatedBy: "MOTHER",
     });
 
-    return res.status(201).json({ success: true, message: "Appointment requested. Awaiting doctor assignment.", appointment });
+    return res.status(201).json({
+      success: true,
+      message: "Appointment requested. Awaiting facility review.",
+      appointment,
+    });
   } catch (error) {
-    console.error("Create appointment error:", error.message);
-    return res.status(500).json({ success: false, message: error.message || "Unable to create appointment" });
+    console.error("[createAppointment] ERROR:", error);
+
+    if (error.name === "ValidationError") {
+      const details = Object.values(error.errors || {})
+        .map((e) => e.message)
+        .join("; ");
+      return res.status(400).json({
+        success: false,
+        message: `Appointment validation failed: ${details}`,
+      });
+    }
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This appointment slot has already been requested. Please try again.",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Unable to create appointment. Please try again.",
+    });
   }
 };
 
-// 2. Healthcare worker schedules an appointment
+// ==========================================
+// 2. WORKER SCHEDULES AN APPOINTMENT
+// ==========================================
 export const createWorkerAppointment = async (req, res) => {
   try {
     const { motherId, scheduledAt, reason } = req.body;
@@ -98,7 +223,9 @@ export const createWorkerAppointment = async (req, res) => {
   }
 };
 
-// 3. Mother views her appointments
+// ==========================================
+// 3. MOTHER VIEWS HER APPOINTMENTS
+// ==========================================
 export const getMyAppointments = async (req, res) => {
   try {
     const appointments = await Appointment.find({ mother: req.user.userId })
@@ -115,7 +242,9 @@ export const getMyAppointments = async (req, res) => {
   }
 };
 
-// 4. Healthcare worker views assigned appointments
+// ==========================================
+// 4. HEALTHCARE WORKER VIEWS ASSIGNED APPOINTMENTS
+// ==========================================
 export const getWorkerAppointments = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
@@ -132,7 +261,9 @@ export const getWorkerAppointments = async (req, res) => {
   }
 };
 
-// 5. Healthcare worker responds to an appointment
+// ==========================================
+// 5. WORKER RESPONDS (ACCEPT / REJECT / ATTEND)
+// ==========================================
 export const updateAppointmentStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -151,6 +282,7 @@ export const updateAppointmentStatus = async (req, res) => {
     await appointment.save();
 
     if (status === "ACCEPTED") {
+      // Auto-create chat room
       try {
         const existingConv = await Conversation.findOne({
           mother: appointment.mother._id,
@@ -167,9 +299,10 @@ export const updateAppointmentStatus = async (req, res) => {
         console.error("Failed to create chat room:", chatErr.message);
       }
 
+      // Send email to mother
       if (appointment.mother?.email) {
         const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
-        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: "short" });
 
         if (process.env.BREVO_API_KEY) {
           await sendEmailViaBrevo(
@@ -178,7 +311,7 @@ export const updateAppointmentStatus = async (req, res) => {
             worker.user.fullName,
             dateStr,
             timeStr,
-            appointment.facility?.name || 'MamaCare Clinic'
+            appointment.facility?.name || "MamaCare Clinic"
           );
         } else {
           try {
@@ -195,7 +328,6 @@ export const updateAppointmentStatus = async (req, res) => {
       }
     }
 
-    // ---- Mark conversation DONE when appointment is ATTENDED ----
     if (status === "ATTENDED") {
       try {
         await Conversation.findOneAndUpdate(
@@ -214,7 +346,9 @@ export const updateAppointmentStatus = async (req, res) => {
   }
 };
 
-// 6. Healthcare worker marks missed
+// ==========================================
+// 6. WORKER MARKS MISSED
+// ==========================================
 export const markAppointmentAsMissed = async (req, res) => {
   try {
     const { id } = req.params;
@@ -233,43 +367,59 @@ export const markAppointmentAsMissed = async (req, res) => {
   }
 };
 
-// 7. Mother responds to worker proposal
+// ==========================================
+// 7. MOTHER RESPONDS TO WORKER PROPOSAL
+// ==========================================
 export const respondToWorkerAppointment = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+
     const allowedStatuses = ["ACCEPTED", "REJECTED", "CANCELLED"];
     if (!allowedStatuses.includes(status)) {
       return res.status(400).json({ success: false, message: "Invalid status" });
     }
+
     const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
+
     appointment.status = status;
     await appointment.save();
+
     return res.status(200).json({ success: true, message: "Responded", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to respond" });
   }
 };
 
-// 8. Mother cancels
+// ==========================================
+// 8. MOTHER CANCELS
+// ==========================================
 export const cancelAppointment = async (req, res) => {
   try {
     const { id } = req.params;
     const appointment = await Appointment.findOne({ _id: id, mother: req.user.userId });
     if (!appointment) return res.status(404).json({ success: false, message: "Appointment not found" });
+
     if (!["PENDING", "ASSIGNED", "ACCEPTED"].includes(appointment.status)) {
-      return res.status(400).json({ success: false, message: `Cannot cancel an appointment with status ${appointment.status}` });
+      return res.status(400).json({
+        success: false,
+        message: `Cannot cancel an appointment with status ${appointment.status}`,
+      });
     }
+
     appointment.status = "CANCELLED";
     await appointment.save();
+
     return res.status(200).json({ success: true, message: "Cancelled", appointment });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to cancel" });
   }
 };
 
-// 9. Admin views all appointments
+// ==========================================
+// 9. ADMIN VIEWS ALL APPOINTMENTS
+// ==========================================
 export const getAllAppointments = async (req, res) => {
   try {
     const appointments = await Appointment.find()
@@ -277,19 +427,23 @@ export const getAllAppointments = async (req, res) => {
       .populate({ path: "healthcareWorker", populate: { path: "user", select: "fullName" } })
       .populate("facility", "name")
       .sort({ scheduledAt: -1 });
+
     return res.status(200).json({ success: true, count: appointments.length, appointments });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
   }
 };
 
-// 10. Daily reminder cron job
+// ==========================================
+// 10. DAILY REMINDER CRON JOB
+// ==========================================
 export const sendDailyReminders = async () => {
   try {
     console.log("[Cron] Starting daily appointment reminder check...");
     const today = new Date();
     const startOfDay = new Date(today.setHours(0, 0, 0, 0));
     const endOfDay = new Date(today.setHours(23, 59, 59, 999));
+
     const appointments = await Appointment.find({
       scheduledAt: { $gte: startOfDay, $lte: endOfDay },
       status: "ACCEPTED",
@@ -302,12 +456,13 @@ export const sendDailyReminders = async () => {
       console.log("[Cron] No appointments for today. No reminders sent.");
       return;
     }
+
     console.log(`[Cron] Found ${appointments.length} appointments for today. Sending emails...`);
 
     for (const apt of appointments) {
       if (!apt.mother?.email) continue;
-      const dateStr = new Date(apt.scheduledAt).toLocaleDateString();
-      const timeStr = new Date(apt.scheduledAt).toLocaleTimeString([], { timeStyle: 'short' });
+
+      const timeStr = new Date(apt.scheduledAt).toLocaleTimeString([], { timeStyle: "short" });
       const doctorName = apt.healthcareWorker?.user?.fullName || "your doctor";
       const facilityName = apt.facility?.name || "MamaCare Clinic";
 
@@ -341,6 +496,7 @@ export const sendDailyReminders = async () => {
           html: emailHtml,
         });
       }
+
       console.log(`[Cron] Reminder sent to ${apt.mother.email}`);
     }
   } catch (error) {
