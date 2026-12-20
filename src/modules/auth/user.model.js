@@ -13,7 +13,7 @@ const userSchema = new mongoose.Schema(
     },
     facility: { type: mongoose.Schema.Types.ObjectId, ref: "Facility" },
     state: { type: String, trim: true },
-    city: { type: String, trim: true }, // Stores LGA string now
+    city: { type: String, trim: true },
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
 
@@ -46,11 +46,12 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Unique phone only when it's a non-empty string
 userSchema.index(
   { phone: 1 },
   {
     unique: true,
-    partialFilterExpression: { phone: { type: "string" } },
+    partialFilterExpression: { phone: { $type: "string", $ne: "" } },
   }
 );
 

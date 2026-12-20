@@ -102,6 +102,13 @@ const userResponse = (user) => ({
   onboardingComplete: user.onboardingComplete,
 });
 
+// Helper to sanitize optional strings
+const cleanStr = (val) => {
+  if (typeof val !== "string") return undefined;
+  const t = val.trim();
+  return t === "" ? undefined : t;
+};
+
 // ==========================================
 // 1. SIGNUP — send OTP (patients only)
 // ==========================================
@@ -119,16 +126,17 @@ export const registerUser = async (req, res) => {
       return res.status(403).json({ success: false, message: "Only patients can sign up directly." });
     }
     if (!state || !city) {
-      return res.status(400).json({ success: false, message: "Please provide your state and city." });
+      return res.status(400).json({ success: false, message: "Please provide your state and LGA/city." });
     }
 
     // Validate the facility if provided
     let validatedFacility = null;
-    if (facilityId) {
-      if (!mongoose.isValidObjectId(facilityId)) {
+    const cleanFacilityId = cleanStr(facilityId);
+    if (cleanFacilityId) {
+      if (!mongoose.isValidObjectId(cleanFacilityId)) {
         return res.status(400).json({ success: false, message: "Invalid facility ID" });
       }
-      const facility = await Facility.findOne({ _id: facilityId, isActive: true });
+      const facility = await Facility.findOne({ _id: cleanFacilityId, isActive: true });
       if (!facility) {
         return res.status(404).json({ success: false, message: "Selected facility not found or inactive" });
       }
@@ -148,15 +156,17 @@ export const registerUser = async (req, res) => {
     const otp = generateOtp();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
+    const cleanedStatus = cleanStr(status) || null;
+
     const payload = {
       fullName: fullName.trim(),
-      phone: phone ? phone.trim() : undefined,
+      phone: cleanStr(phone),
       passwordHash,
       role: "MOTHER",
       state: state.trim(),
       city: city.trim(),
       facilityId: validatedFacility ? String(validatedFacility._id) : undefined,
-      status: status || null,
+      status: cleanedStatus,
     };
 
     await Otp.create({
@@ -204,25 +214,43 @@ export const verifySignup = async (req, res) => {
       return res.status(409).json({ success: false, message: "Email is already registered" });
     }
 
-    const { fullName, phone, passwordHash, role, state, city, facilityId, status: signupStatus } = validatedRecord.payload;
+    const payload = validatedRecord.payload || {};
+    const {
+      fullName,
+      phone,
+      passwordHash,
+      role,
+      state,
+      city,
+      facilityId,
+      status: signupStatus,
+    } = payload;
+
+    if (!fullName || !passwordHash) {
+      return res.status(400).json({ success: false, message: "Signup session expired. Please sign up again." });
+    }
 
     // Confirm the facility still exists & is active
     let finalFacility = undefined;
-    if (facilityId) {
-      const facility = await Facility.findOne({ _id: facilityId, isActive: true });
+    const cleanFacilityId = cleanStr(facilityId);
+    if (cleanFacilityId && mongoose.isValidObjectId(cleanFacilityId)) {
+      const facility = await Facility.findOne({ _id: cleanFacilityId, isActive: true });
       if (facility) finalFacility = facility._id;
     }
 
+    const cleanedPhone = cleanStr(phone);
+    const cleanedStatus = cleanStr(signupStatus) || null;
+
     const user = await User.create({
-      fullName,
+      fullName: fullName.trim(),
       email: normalizedEmail,
-      phone,
+      phone: cleanedPhone,
       passwordHash,
       role: role || "MOTHER",
-      state,
-      city,
+      state: cleanStr(state),
+      city: cleanStr(city),
       facility: finalFacility,
-      status: signupStatus || null,
+      status: cleanedStatus,
       isActive: true,
       isValidated: true,
     });
@@ -236,6 +264,14 @@ export const verifySignup = async (req, res) => {
     });
   } catch (error) {
     console.error("Verify signup error:", error);
+    if (error.name === "ValidationError") {
+      const firstMsg = Object.values(error.errors || {})[0]?.message || error.message;
+      return res.status(400).json({ success: false, message: firstMsg });
+    }
+    if (error.code === 11000) {
+      const field = Object.keys(error.keyPattern || {})[0] || "field";
+      return res.status(409).json({ success: false, message: `This ${field} is already registered.` });
+    }
     return res.status(500).json({ success: false, message: "Unable to verify" });
   }
 };
@@ -454,7 +490,7 @@ export const updateUserProfile = async (req, res) => {
     ];
     for (const key of allowedScalars) {
       if (req.body[key] !== undefined) {
-        user[key] = req.body[key];
+        user[key] = req.body[key] === "" ? null : req.body[key];
       }
     }
     if (Array.isArray(req.body.healthTopics)) {
@@ -498,9 +534,9 @@ export const updateUserProfile = async (req, res) => {
     });
   } catch (error) {
     console.error("Update profile error:", error);
-    // Surface Mongoose validation errors (e.g. bad enum) as 400
     if (error.name === "ValidationError") {
-      return res.status(400).json({ success: false, message: error.message });
+      const firstMsg = Object.values(error.errors || {})[0]?.message || error.message;
+      return res.status(400).json({ success: false, message: firstMsg });
     }
     return res.status(500).json({ success: false, message: "Unable to update profile" });
   }
