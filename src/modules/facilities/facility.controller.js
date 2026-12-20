@@ -22,10 +22,10 @@ const brevo = new BrevoClient({
 const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateStr, timeStr, facilityName) => {
   const emailHtml = `
     <div style="font-family: Arial, sans-serif; padding: 20px;">
-      <h2 style="color: #00765d;">Doctor Assigned!</h2>
+      <h2 style="color: #00765d;">Appointment Confirmed!</h2>
       <p>Dear ${patientName},</p>
-      <p>Your appointment request at <strong>${facilityName}</strong> has been reviewed.</p>
-      <p>You have been assigned to <strong>Dr. ${doctorName}</strong>.</p>
+      <p>Your appointment at <strong>${facilityName}</strong> has been confirmed.</p>
+      <p>You have been scheduled with <strong>Dr. ${doctorName}</strong>.</p>
       <div style="background-color: #f9f9f9; padding: 15px; border-radius: 8px;">
         <p><strong>Date:</strong> ${dateStr}</p>
         <p><strong>Time:</strong> ${timeStr}</p>
@@ -36,7 +36,7 @@ const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateSt
   `;
   if (process.env.BREVO_API_KEY) {
     await brevo.transactionalEmails.sendTransacEmail({
-      subject: "Doctor Assigned to Your Appointment - MamaCare+",
+      subject: "Appointment Confirmed - MamaCare+",
       htmlContent: emailHtml,
       sender: { name: "MamaCare+", email: process.env.EMAIL_USER },
       to: [{ email: patientEmail, name: patientName }],
@@ -45,7 +45,7 @@ const sendAssignmentEmail = async (patientEmail, patientName, doctorName, dateSt
     await transporter.sendMail({
       from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
       to: patientEmail,
-      subject: "Doctor Assigned to Your Appointment - MamaCare+",
+      subject: "Appointment Confirmed - MamaCare+",
       html: emailHtml,
     });
   }
@@ -214,7 +214,6 @@ export const getFacilities = async (req, res) => {
   }
 };
 
-// NEW: Get distinct cities for a given state
 export const getFacilityCities = async (req, res) => {
   try {
     const { state } = req.query;
@@ -231,7 +230,6 @@ export const getFacilityCities = async (req, res) => {
       ],
     }).select("address.city");
 
-    // Unique cities, sorted alphabetically
     const cities = Array.from(
       new Set(
         facilities
@@ -380,7 +378,6 @@ export const deactivateFacilityWorker = async (req, res) => {
   }
 };
 
-// NEW: Facility Admin edits a worker's details
 export const updateFacilityWorker = async (req, res) => {
   try {
     const { id } = req.params;
@@ -421,7 +418,6 @@ export const updateFacilityWorker = async (req, res) => {
 
     await worker.save();
 
-    // Sync User fields
     const userUpdates = {};
     if (fullName !== undefined && fullName.trim()) userUpdates.fullName = fullName.trim();
     if (phone !== undefined) userUpdates.phone = phone;
@@ -440,6 +436,9 @@ export const updateFacilityWorker = async (req, res) => {
   }
 };
 
+// ==========================================
+// ASSIGN DOCTOR — assignment is final (auto-confirmed, no doctor approval)
+// ==========================================
 export const assignDoctorToAppointment = async (req, res) => {
   try {
     const { appointmentId, doctorId } = req.body;
@@ -454,14 +453,13 @@ export const assignDoctorToAppointment = async (req, res) => {
       .populate("user", "fullName");
     if (!worker) return res.status(404).json({ success: false, message: "Doctor not found in this facility" });
 
-    // Availability check
     const availability = isDoctorAvailable(worker, appointment.scheduledAt);
     if (!availability.available) {
       return res.status(400).json({ success: false, message: `Cannot assign: ${availability.reason}` });
     }
 
     appointment.healthcareWorker = doctorId;
-    appointment.status = "ASSIGNED";
+    appointment.status = "ACCEPTED"; // assignment is final — no doctor approval required
     await appointment.save();
 
     try {
@@ -500,7 +498,11 @@ export const assignDoctorToAppointment = async (req, res) => {
       }
     }
 
-    return res.status(200).json({ success: true, message: "Doctor assigned successfully.", appointment });
+    return res.status(200).json({
+      success: true,
+      message: "Doctor assigned and appointment confirmed.",
+      appointment,
+    });
   } catch (error) {
     console.error("Assign doctor error:", error);
     return res.status(500).json({ success: false, message: "Unable to assign doctor" });

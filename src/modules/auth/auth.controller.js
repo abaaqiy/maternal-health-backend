@@ -85,12 +85,29 @@ const validateOtpRecord = async (record, otp) => {
   return { record };
 };
 
+const userResponse = (user) => ({
+  id: user._id,
+  fullName: user.fullName,
+  email: user.email,
+  phone: user.phone,
+  role: user.role,
+  facility: user.facility,
+  state: user.state,
+  city: user.city,
+  status: user.status,
+  age: user.age,
+  maternalStatus: user.maternalStatus,
+  preferredChannel: user.preferredChannel,
+  healthTopics: user.healthTopics,
+  onboardingComplete: user.onboardingComplete,
+});
+
 // ==========================================
 // 1. SIGNUP — send OTP (patients only)
 // ==========================================
 export const registerUser = async (req, res) => {
   try {
-    const { fullName, email, phone, password, role, state, city, facilityId } = req.body;
+    const { fullName, email, phone, password, role, state, city, facilityId, status } = req.body;
 
     if (!fullName || !email || !password) {
       return res.status(400).json({ success: false, message: "Name, email, and password are required" });
@@ -139,6 +156,7 @@ export const registerUser = async (req, res) => {
       state: state.trim(),
       city: city.trim(),
       facilityId: validatedFacility ? String(validatedFacility._id) : undefined,
+      status: status || null,
     };
 
     await Otp.create({
@@ -186,7 +204,7 @@ export const verifySignup = async (req, res) => {
       return res.status(409).json({ success: false, message: "Email is already registered" });
     }
 
-    const { fullName, phone, passwordHash, role, state, city, facilityId } = validatedRecord.payload;
+    const { fullName, phone, passwordHash, role, state, city, facilityId, status: signupStatus } = validatedRecord.payload;
 
     // Confirm the facility still exists & is active
     let finalFacility = undefined;
@@ -204,6 +222,7 @@ export const verifySignup = async (req, res) => {
       state,
       city,
       facility: finalFacility,
+      status: signupStatus || null,
       isActive: true,
       isValidated: true,
     });
@@ -213,16 +232,7 @@ export const verifySignup = async (req, res) => {
     return res.status(201).json({
       success: true,
       message: "Email verified and account created",
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        facility: user.facility,
-        state: user.state,
-        city: user.city,
-      },
+      user: userResponse(user),
     });
   } catch (error) {
     console.error("Verify signup error:", error);
@@ -261,16 +271,7 @@ export const loginUser = async (req, res) => {
       success: true,
       message: "Login successful",
       token,
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        facility: user.facility,
-        state: user.state,
-        city: user.city,
-      },
+      user: userResponse(user),
     });
   } catch (error) {
     console.error("Login error:", error);
@@ -361,19 +362,7 @@ export const getCurrentUser = async (req, res) => {
     const user = await User.findById(req.user.userId).populate("facility", "name address");
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
     if (!user.isActive) return res.status(403).json({ success: false, message: "Your account is inactive" });
-    return res.status(200).json({
-      success: true,
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        facility: user.facility,
-        state: user.state,
-        city: user.city,
-      },
-    });
+    return res.status(200).json({ success: true, user: userResponse(user) });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Server error retrieving user" });
   }
@@ -442,7 +431,7 @@ export const deleteMother = async (req, res) => {
 };
 
 // ==========================================
-// 10. UPDATE USER PROFILE — supports facility reassignment
+// 10. UPDATE USER PROFILE — supports facility reassignment + onboarding fields
 // ==========================================
 export const updateUserProfile = async (req, res) => {
   try {
@@ -454,6 +443,23 @@ export const updateUserProfile = async (req, res) => {
     if (phone) user.phone = phone;
     if (state !== undefined) user.state = state;
     if (city !== undefined) user.city = city;
+
+    // --- Onboarding / profile fields (whitelisted) ---
+    const allowedScalars = [
+      "status",
+      "age",
+      "maternalStatus",
+      "preferredChannel",
+      "onboardingComplete",
+    ];
+    for (const key of allowedScalars) {
+      if (req.body[key] !== undefined) {
+        user[key] = req.body[key];
+      }
+    }
+    if (Array.isArray(req.body.healthTopics)) {
+      user.healthTopics = req.body.healthTopics;
+    }
 
     // Facility reassignment — patients only
     if (facilityId !== undefined) {
@@ -488,19 +494,14 @@ export const updateUserProfile = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      user: {
-        id: refreshed._id,
-        fullName: refreshed.fullName,
-        email: refreshed.email,
-        phone: refreshed.phone,
-        role: refreshed.role,
-        facility: refreshed.facility,
-        state: refreshed.state,
-        city: refreshed.city,
-      },
+      user: userResponse(refreshed),
     });
   } catch (error) {
     console.error("Update profile error:", error);
+    // Surface Mongoose validation errors (e.g. bad enum) as 400
+    if (error.name === "ValidationError") {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: "Unable to update profile" });
   }
 };

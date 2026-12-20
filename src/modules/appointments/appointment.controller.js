@@ -21,7 +21,7 @@ const brevo = new BrevoClient({
 
 const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facilityName) => {
   try {
-    const result = await brevo.transactionalEmails.sendTransacEmail({
+    await brevo.transactionalEmails.sendTransacEmail({
       subject: "Appointment Confirmed - MamaCare+",
       htmlContent: `
         <div style="font-family: Arial, sans-serif; padding: 20px;">
@@ -47,7 +47,7 @@ const sendEmailViaBrevo = async (toEmail, toName, doctorName, date, time, facili
 };
 
 // ==========================================
-// 1. CREATE APPOINTMENT — Mother requests (defensive)
+// 1. CREATE APPOINTMENT — Mother requests
 // ==========================================
 export const createAppointment = async (req, res) => {
   try {
@@ -56,7 +56,6 @@ export const createAppointment = async (req, res) => {
 
     const { facilityId, healthcareWorkerId, scheduledAt, durationMinutes, reason } = req.body;
 
-    // ─── Required fields ─────────────────────────────────────
     if (!scheduledAt || !reason || !reason.trim()) {
       return res.status(400).json({
         success: false,
@@ -71,22 +70,14 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // ─── Date validation ─────────────────────────────────────
     const appointmentDate = new Date(scheduledAt);
     if (Number.isNaN(appointmentDate.getTime())) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid date/time format.",
-      });
+      return res.status(400).json({ success: false, message: "Invalid date/time format." });
     }
     if (appointmentDate <= new Date()) {
-      return res.status(400).json({
-        success: false,
-        message: "Appointment must be in the future.",
-      });
+      return res.status(400).json({ success: false, message: "Appointment must be in the future." });
     }
 
-    // ─── Resolve facility ────────────────────────────────────
     let resolvedFacilityId = facilityId;
     let resolvedWorkerId = healthcareWorkerId;
 
@@ -105,7 +96,6 @@ export const createAppointment = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid facility ID." });
     }
 
-    // ─── Facility active check ───────────────────────────────
     const facility = await Facility.findOne({ _id: resolvedFacilityId, isActive: true });
     if (!facility) {
       return res.status(404).json({
@@ -114,7 +104,6 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // ─── Worker validation ───────────────────────────────────
     if (resolvedWorkerId) {
       if (!mongoose.isValidObjectId(resolvedWorkerId)) {
         return res.status(400).json({ success: false, message: "Invalid doctor ID." });
@@ -139,7 +128,6 @@ export const createAppointment = async (req, res) => {
       resolvedWorkerId = undefined;
     }
 
-    // ─── Double-booking check ────────────────────────────────
     if (resolvedWorkerId) {
       const overlap = await Appointment.findOne({
         healthcareWorker: resolvedWorkerId,
@@ -154,7 +142,6 @@ export const createAppointment = async (req, res) => {
       }
     }
 
-    // ─── Create ──────────────────────────────────────────────
     const appointment = await Appointment.create({
       mother: req.user.userId,
       facility: resolvedFacilityId,
@@ -162,7 +149,7 @@ export const createAppointment = async (req, res) => {
       scheduledAt: appointmentDate,
       durationMinutes: durationMinutes || 30,
       reason: reason.trim(),
-      status: "PENDING",
+      status: "PENDING", // Facility Admin still confirms via assignment
       initiatedBy: "MOTHER",
     });
 
@@ -262,12 +249,22 @@ export const getWorkerAppointments = async (req, res) => {
 };
 
 // ==========================================
-// 5. WORKER RESPONDS (ACCEPT / REJECT / ATTEND)
+// 5. WORKER UPDATES STATUS — no ACCEPTED path (facility admin assigns directly)
 // ==========================================
 export const updateAppointmentStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+
+    // Facility Admin assignment is final. Doctors only finalise outcomes.
+    const allowedFromDoctor = ["ATTENDED", "MISSED", "REJECTED"];
+    if (!allowedFromDoctor.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Doctors can only mark an appointment as attended, missed or rejected. Confirmation is handled by the facility admin.",
+      });
+    }
 
     const worker = await HealthcareWorker.findOne({ user: req.user.userId }).populate("user", "fullName");
     if (!worker) return res.status(404).json({ success: false, message: "Healthcare worker profile not found" });
@@ -280,53 +277,6 @@ export const updateAppointmentStatus = async (req, res) => {
 
     appointment.status = status;
     await appointment.save();
-
-    if (status === "ACCEPTED") {
-      // Auto-create chat room
-      try {
-        const existingConv = await Conversation.findOne({
-          mother: appointment.mother._id,
-          healthcareWorker: appointment.healthcareWorker._id,
-        });
-        if (!existingConv) {
-          await Conversation.create({
-            mother: appointment.mother._id,
-            healthcareWorker: appointment.healthcareWorker._id,
-            status: "ASSIGNED_DOCTOR",
-          });
-        }
-      } catch (chatErr) {
-        console.error("Failed to create chat room:", chatErr.message);
-      }
-
-      // Send email to mother
-      if (appointment.mother?.email) {
-        const dateStr = new Date(appointment.scheduledAt).toLocaleDateString();
-        const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], { timeStyle: "short" });
-
-        if (process.env.BREVO_API_KEY) {
-          await sendEmailViaBrevo(
-            appointment.mother.email,
-            appointment.mother.fullName,
-            worker.user.fullName,
-            dateStr,
-            timeStr,
-            appointment.facility?.name || "MamaCare Clinic"
-          );
-        } else {
-          try {
-            await transporter.sendMail({
-              from: `"MamaCare+" <${process.env.EMAIL_USER}>`,
-              to: appointment.mother.email,
-              subject: "Appointment Confirmed - MamaCare+",
-              html: `<p>Hi ${appointment.mother.fullName}, your appointment with Dr. ${worker.user.fullName} on ${dateStr} at ${timeStr} is confirmed.</p>`,
-            });
-          } catch (err) {
-            console.error("Nodemailer failed:", err.message);
-          }
-        }
-      }
-    }
 
     if (status === "ATTENDED") {
       try {
@@ -446,7 +396,7 @@ export const sendDailyReminders = async () => {
 
     const appointments = await Appointment.find({
       scheduledAt: { $gte: startOfDay, $lte: endOfDay },
-      status: "ACCEPTED",
+      status: { $in: ["ACCEPTED", "ASSIGNED"] },
     })
       .populate("mother", "fullName email")
       .populate({ path: "healthcareWorker", populate: { path: "user", select: "fullName" } })

@@ -16,6 +16,34 @@ const userSchema = new mongoose.Schema(
     city: { type: String, trim: true },
     isValidated: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
+
+    // --- Onboarding / profile fields ---
+    // Signup-level status (from SignUpPage): Pregnant / Nursing Mother
+    status: {
+      type: String,
+      enum: ["Pregnant", "Nursing Mother", null],
+      default: null,
+    },
+    age: { type: Number, min: 12, max: 60 },
+    // Onboarding Step 2 status (4-option select)
+    maternalStatus: {
+      type: String,
+      enum: [
+        "CURRENTLY_PREGNANT",
+        "RECENTLY_GIVEN_BIRTH",
+        "CURRENTLY_BREASTFEEDING",
+        "PREGNANT_AND_BREASTFEEDING",
+        null,
+      ],
+      default: null,
+    },
+    preferredChannel: {
+      type: String,
+      enum: ["SMS", "EMAIL", "WHATSAPP", "PHONE_CALL", null],
+      default: null,
+    },
+    healthTopics: { type: [String], default: [] },
+    onboardingComplete: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
