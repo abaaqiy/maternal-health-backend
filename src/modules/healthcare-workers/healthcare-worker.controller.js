@@ -6,7 +6,7 @@ import Appointment from "../appointments/appointment.model.js";
 import Conversation from "../messaging/conversation.model.js";
 import Message from "../messaging/message.model.js";
 
-// 1. Get all healthcare workers (Supports ?facility=ID for the new booking flow)
+// 1. Get all healthcare workers (supports ?facility=ID for the booking flow)
 export const getHealthcareWorkers = async (req, res) => {
   try {
     const filter = {};
@@ -48,7 +48,7 @@ export const getHealthcareWorkerById = async (req, res) => {
   }
 };
 
-// 3. Get the logged-in doctor's own profile
+// 3. Get the logged-in doctor's own profile — includes workingHours
 export const getMyProfile = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId })
@@ -104,12 +104,11 @@ export const updateHealthcareWorker = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid worker ID" });
     }
 
-    const { facilityId, professionalRole, isVerified, availabilityStatus, fullName, phone } = req.body;
+    const { facilityId, professionalRole, specialty, isVerified, availabilityStatus, fullName, phone } = req.body;
 
     const worker = await HealthcareWorker.findById(req.params.id);
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
-    // Validate facility if being changed
     if (facilityId !== undefined) {
       if (!mongoose.isValidObjectId(facilityId)) {
         return res.status(400).json({ success: false, message: "Invalid facility ID" });
@@ -127,6 +126,10 @@ export const updateHealthcareWorker = async (req, res) => {
       worker.professionalRole = professionalRole;
     }
 
+    if (specialty !== undefined) {
+      worker.specialty = specialty ? specialty.trim() : undefined;
+    }
+
     if (isVerified !== undefined) {
       worker.isVerified = !!isVerified;
     }
@@ -140,7 +143,6 @@ export const updateHealthcareWorker = async (req, res) => {
 
     await worker.save();
 
-    // Optionally sync User profile fields (name/phone)
     if (fullName !== undefined || phone !== undefined) {
       const user = await User.findById(worker.user);
       if (user) {
@@ -150,7 +152,6 @@ export const updateHealthcareWorker = async (req, res) => {
       }
     }
 
-    // Return populated worker so the frontend can update its row in place
     const populated = await HealthcareWorker.findById(worker._id)
       .populate("user", "fullName email phone")
       .populate("facility", "name address");
@@ -209,7 +210,7 @@ export const verifyHealthcareWorker = async (req, res) => {
   }
 };
 
-// 9. Get mothers for the doctor (Scoped to this doctor's appointments)
+// 9. Get mothers for the doctor (scoped to this doctor's appointments)
 export const getMyMothers = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
@@ -236,7 +237,7 @@ export const getMyMothers = async (req, res) => {
   }
 };
 
-// 10. Delete worker (Platform Admin) — WITH CASCADE CLEANUP
+// 10. Delete worker (Platform Admin) — with cascade cleanup
 export const deleteHealthcareWorker = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -246,7 +247,7 @@ export const deleteHealthcareWorker = async (req, res) => {
     const worker = await HealthcareWorker.findById(req.params.id);
     if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
 
-    // Cascade cleanup — keep the DB consistent
+    // Cascade cleanup
     const conversationIds = await Conversation.find({
       healthcareWorker: worker._id,
     }).distinct("_id");
@@ -257,23 +258,17 @@ export const deleteHealthcareWorker = async (req, res) => {
     }
 
     await Appointment.deleteMany({ healthcareWorker: worker._id });
-
-    // Delete the linked User account too (prevents "ghost" login)
     await User.findByIdAndDelete(worker.user).catch(() => {});
-
     await HealthcareWorker.findByIdAndDelete(worker._id);
 
-    return res.status(200).json({
-      success: true,
-      message: "Worker and associated account removed",
-    });
+    return res.status(200).json({ success: true, message: "Worker and associated account removed" });
   } catch (error) {
     console.error("Delete worker error:", error);
     return res.status(500).json({ success: false, message: "Unable to delete worker" });
   }
 };
 
-// Helper: validate working hours
+// Helper: validate working hours — strict validation for the save path
 const validateWorkingHours = (workingHours) => {
   if (!workingHours || typeof workingHours !== "object") {
     return "workingHours must be an object";
@@ -299,7 +294,7 @@ const validateWorkingHours = (workingHours) => {
   return null;
 };
 
-// 11. Update working hours (Doctor) — WITH VALIDATION
+// 11. Update working hours (Doctor) — strict validation, returns clean errors
 export const updateWorkingHours = async (req, res) => {
   try {
     const { workingHours } = req.body;
@@ -310,12 +305,31 @@ export const updateWorkingHours = async (req, res) => {
     }
 
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
-    if (!worker) return res.status(404).json({ success: false, message: "Worker not found" });
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Worker not found" });
+    }
 
-    worker.workingHours = workingHours;
+    // Build a clean workingHours object — only the 7 standard days
+    const validDays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    const cleanSchedule = {};
+    for (const day of validDays) {
+      const entry = workingHours[day];
+      if (!entry) continue;
+      cleanSchedule[day] = {
+        start: entry.start,
+        end: entry.end,
+        isAvailable: !!entry.isAvailable,
+      };
+    }
+
+    worker.workingHours = cleanSchedule;
     await worker.save();
 
-    return res.status(200).json({ success: true, message: "Working hours updated", workingHours: worker.workingHours });
+    return res.status(200).json({
+      success: true,
+      message: "Working hours updated",
+      workingHours: worker.workingHours,
+    });
   } catch (error) {
     console.error("Update hours error:", error);
     return res.status(500).json({ success: false, message: "Unable to update working hours" });
