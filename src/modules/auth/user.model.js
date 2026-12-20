@@ -23,7 +23,8 @@ const userSchema = new mongoose.Schema(
       enum: ["Pregnant", "Nursing Mother", null],
       default: null,
     },
-    age: { type: Number, min: 12, max: 80 },
+    dateOfBirth: { type: String, default: null },
+    age: { type: Number, min: 0, max: 120 },
     maternalStatus: {
       type: String,
       enum: [

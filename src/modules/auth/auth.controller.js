@@ -102,6 +102,7 @@ const userResponse = (user) => ({
   state: user.state,
   city: user.city,
   status: user.status,
+  dateOfBirth: user.dateOfBirth,
   age: user.age,
   maternalStatus: user.maternalStatus,
   weeksPregnant: user.weeksPregnant,
@@ -133,7 +134,6 @@ export const registerUser = async (req, res) => {
       return res.status(400).json({ success: false, message: "Please provide your state and LGA/city." });
     }
 
-    // Validate the facility if provided
     let validatedFacility = null;
     const cleanFacilityId = cleanStr(facilityId);
     if (cleanFacilityId) {
@@ -159,7 +159,6 @@ export const registerUser = async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 12);
     const otp = generateOtp();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
     const cleanedStatus = cleanStr(status) || null;
 
     const payload = {
@@ -257,7 +256,6 @@ export const verifySignup = async (req, res) => {
 
     await Otp.deleteOne({ _id: validatedRecord._id });
 
-    // Issue JWT immediately so VerifyOtpPage can auto-login and route to onboarding
     const token = jwt.sign(
       { userId: user._id.toString(), role: user.role },
       process.env.JWT_SECRET,
@@ -491,6 +489,7 @@ export const updateUserProfile = async (req, res) => {
     // Onboarding fields (whitelisted)
     const allowedScalars = [
       "status",
+      "dateOfBirth",
       "age",
       "maternalStatus",
       "weeksPregnant",
