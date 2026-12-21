@@ -76,6 +76,9 @@ const sendConfirmationEmail = async (toEmail, toName, doctorName, date, time, fa
 // ==========================================
 export const createAppointment = async (req, res) => {
   try {
+    console.log("[createAppointment] body:", JSON.stringify(req.body));
+    console.log("[createAppointment] user:", JSON.stringify(req.user));
+
     const {
       facilityId,
       healthcareWorkerId,
@@ -83,7 +86,7 @@ export const createAppointment = async (req, res) => {
       scheduledAt,
       durationMinutes,
       reason,
-    } = req.body;
+    } = req.body || {};
 
     const resolvedWorkerId = healthcareWorkerId || doctorId;
 
@@ -130,7 +133,8 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    if (worker.availabilityStatus !== "AVAILABLE") {
+    // Sync: availability status (only enforced if explicitly set to UNAVAILABLE)
+    if (worker.availabilityStatus && worker.availabilityStatus !== "AVAILABLE") {
       return res.status(400).json({
         success: false,
         message:
@@ -138,22 +142,35 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    const dayKey = DAY_NAMES[appointmentDate.getDay()];
-    const daySchedule = worker.workingHours?.[dayKey];
-    if (!daySchedule || !daySchedule.isAvailable) {
-      return res.status(400).json({
-        success: false,
-        message: `The selected doctor does not work on ${dayKey}. Please pick another day.`,
-      });
-    }
-    const apptMinutes = appointmentDate.getHours() * 60 + appointmentDate.getMinutes();
-    const startMin = timeToMinutes(daySchedule.start);
-    const endMin = timeToMinutes(daySchedule.end);
-    if (apptMinutes < startMin || apptMinutes >= endMin) {
-      return res.status(400).json({
-        success: false,
-        message: `Selected time is outside the doctor's working hours (${daySchedule.start}–${daySchedule.end}) on ${dayKey}.`,
-      });
+    // Sync: working hours — only enforce if the doctor actually has a schedule configured
+    const wh = worker.workingHours;
+    const hasWorkingHours =
+      wh &&
+      typeof wh === "object" &&
+      !Array.isArray(wh) &&
+      Object.keys(wh).length > 0;
+
+    if (hasWorkingHours) {
+      const dayKey = DAY_NAMES[appointmentDate.getDay()];
+      const daySchedule = wh[dayKey];
+
+      if (!daySchedule || !daySchedule.isAvailable) {
+        return res.status(400).json({
+          success: false,
+          message: `The selected doctor does not work on ${dayKey}. Please pick another day.`,
+        });
+      }
+
+      const apptMinutes = appointmentDate.getHours() * 60 + appointmentDate.getMinutes();
+      const startMin = timeToMinutes(daySchedule.start || "08:00");
+      const endMin = timeToMinutes(daySchedule.end || "17:00");
+
+      if (apptMinutes < startMin || apptMinutes >= endMin) {
+        return res.status(400).json({
+          success: false,
+          message: `Selected time is outside the doctor's working hours (${daySchedule.start}–${daySchedule.end}) on ${dayKey}.`,
+        });
+      }
     }
 
     const resolvedFacilityId = facilityId || worker.facility;
@@ -181,7 +198,6 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // Created as PENDING — the selected doctor must accept or reject.
     const appointment = await Appointment.create({
       mother: req.user.userId,
       facility: resolvedFacilityId,
@@ -234,7 +250,7 @@ export const createWorkerAppointment = async (req, res) => {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId, isVerified: true });
     if (!worker) return res.status(404).json({ success: false, message: "Worker profile not found" });
 
-    if (worker.availabilityStatus !== "AVAILABLE") {
+    if (worker.availabilityStatus === "UNAVAILABLE") {
       return res.status(400).json({
         success: false,
         message: "You are currently marked unavailable. Set yourself to AVAILABLE before scheduling.",
@@ -326,7 +342,6 @@ export const updateAppointmentStatus = async (req, res) => {
     appointment.status = status;
     await appointment.save();
 
-    // On ACCEPT: create chat Conversation + send confirmation email
     if (status === "ACCEPTED") {
       try {
         await Conversation.findOneAndUpdate(
