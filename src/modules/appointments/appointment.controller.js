@@ -302,36 +302,41 @@ export const createWorkerAppointment = async (req, res) => {
   }
 };
 
-// ==========================================
-// 3. MOTHER VIEWS HER APPOINTMENTS
-// ==========================================
+// 3. MOTHER VIEWS HER APPOINTMENTS — includes live doctor info
 export const getMyAppointments = async (req, res) => {
   try {
     const appointments = await Appointment.find({ mother: req.user.userId })
       .populate({
         path: "healthcareWorker",
-        populate: { path: "user", select: "fullName phone" },
+        select: "specialty professionalRole availabilityStatus workingHours user facility",
+        populate: [
+          { path: "user", select: "fullName email phone" },
+          { path: "facility", select: "name address city state" },
+        ],
       })
-      .populate("facility", "name")
+      .populate("facility", "name address city state")
       .sort({ scheduledAt: 1 });
 
-    return res.status(200).json({ success: true, count: appointments.length, appointments });
+    return res.status(200).json({
+      success: true,
+      count: appointments.length,
+      appointments,
+    });
   } catch (error) {
+    console.error("[getMyAppointments] ERROR:", error);
     return res.status(500).json({ success: false, message: "Unable to retrieve appointments" });
   }
 };
 
-// ==========================================
 // 4. HEALTHCARE WORKER VIEWS ASSIGNED APPOINTMENTS
-// ==========================================
 export const getWorkerAppointments = async (req, res) => {
   try {
     const worker = await HealthcareWorker.findOne({ user: req.user.userId });
     if (!worker) return res.status(200).json({ success: true, count: 0, appointments: [] });
 
     const appointments = await Appointment.find({ healthcareWorker: worker._id })
-      .populate("mother", "fullName email phone")
-      .populate("facility", "name address phone")
+      .populate("mother", "fullName email phone city state")
+      .populate("facility", "name address phone city state")
       .sort({ scheduledAt: 1 });
 
     return res.status(200).json({ success: true, count: appointments.length, appointments });

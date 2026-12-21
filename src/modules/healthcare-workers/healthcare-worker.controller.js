@@ -10,16 +10,20 @@ import Message from "../messaging/message.model.js";
 export const getHealthcareWorkers = async (req, res) => {
   try {
     const filter = {};
-    if (req.query.facility) {
-      filter.facility = req.query.facility;
-    } else if (req.query.facilityId) {
-      filter.facility = req.query.facilityId;
+    const facilityParam = req.query.facility || req.query.facilityId;
+    if (facilityParam) {
+      if (!mongoose.isValidObjectId(facilityParam)) {
+        return res.status(400).json({ success: false, message: "Invalid facility ID" });
+      }
+      filter.facility = facilityParam;
     }
 
     const workers = await HealthcareWorker.find(filter)
-      .select("user facility specialty professionalRole availabilityStatus workingHours isVerified")
+      .select(
+        "user facility specialty professionalRole availabilityStatus workingHours isVerified"
+      )
       .populate("user", "fullName email phone isActive")
-      .populate("facility", "name address")
+      .populate("facility", "name address city state")
       .sort({ createdAt: -1 });
 
     const activeWorkers = workers.filter((w) => w.user?.isActive !== false);
@@ -43,8 +47,11 @@ export const getHealthcareWorkerById = async (req, res) => {
     }
 
     const worker = await HealthcareWorker.findById(req.params.id)
-      .populate("user", "fullName email phone")
-      .populate("facility", "name address");
+      .select(
+        "user facility specialty professionalRole availabilityStatus workingHours isVerified"
+      )
+      .populate("user", "fullName email phone isActive")
+      .populate("facility", "name address city state");
 
     if (!worker) {
       return res.status(404).json({ success: false, message: "Healthcare worker not found" });
