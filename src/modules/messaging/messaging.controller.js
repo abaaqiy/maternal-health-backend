@@ -15,7 +15,6 @@ async function resolveActor(req) {
   return { userId, role, workerId: null, motherId: userId };
 }
 
-// Populate whichever patient field the model uses
 function populateConversation(query) {
   return query
     .populate("mother", "fullName email phone")
@@ -47,8 +46,6 @@ export const getMyConversations = async (req, res) => {
       Conversation.find(filter).sort({ updatedAt: -1, createdAt: -1 })
     );
 
-    // Safety net: if any conversation is missing the patient's fullName in the populate,
-    // fetch the mother records directly so the doctor always sees a real name.
     const patientIds = new Set();
     conversations.forEach((c) => {
       const hasName = c.mother?.fullName || c.patient?.fullName;
@@ -106,8 +103,16 @@ export const getConversationMessages = async (req, res) => {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    const motherId = String(conversation.mother?._id || conversation.mother || conversation.patient?._id || conversation.patient || "");
-    const workerId = String(conversation.healthcareWorker?._id || conversation.healthcareWorker || "");
+    const motherId = String(
+      conversation.mother?._id ||
+        conversation.mother ||
+        conversation.patient?._id ||
+        conversation.patient ||
+        ""
+    );
+    const workerId = String(
+      conversation.healthcareWorker?._id || conversation.healthcareWorker || ""
+    );
 
     const isMotherParticipant =
       actor.role === "MOTHER" && String(actor.userId) === motherId;
@@ -118,7 +123,6 @@ export const getConversationMessages = async (req, res) => {
       return res.status(403).json({ success: false, message: "Not authorized" });
     }
 
-    // Fallback patient name if populate missed
     const convObj = conversation.toObject();
     if (!convObj.mother?.fullName && !convObj.patient?.fullName && motherId) {
       const m = await User.findById(motherId).select("fullName email phone");
@@ -171,8 +175,16 @@ export const sendMessage = async (req, res) => {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    const motherId = String(conversation.mother?._id || conversation.mother || conversation.patient?._id || conversation.patient || "");
-    const workerId = String(conversation.healthcareWorker?._id || conversation.healthcareWorker || "");
+    const motherId = String(
+      conversation.mother?._id ||
+        conversation.mother ||
+        conversation.patient?._id ||
+        conversation.patient ||
+        ""
+    );
+    const workerId = String(
+      conversation.healthcareWorker?._id || conversation.healthcareWorker || ""
+    );
 
     const isMotherParticipant =
       actor.role === "MOTHER" && String(actor.userId) === motherId;
@@ -245,7 +257,10 @@ export const getOrCreateConversation = async (req, res) => {
 
     const conversation = await populateConversation(
       Conversation.findOneAndUpdate(
-        { $or: [{ mother: resolvedMotherId }, { patient: resolvedMotherId }], healthcareWorker: resolvedWorkerId },
+        {
+          $or: [{ mother: resolvedMotherId }, { patient: resolvedMotherId }],
+          healthcareWorker: resolvedWorkerId,
+        },
         {
           $setOnInsert: {
             mother: resolvedMotherId,
