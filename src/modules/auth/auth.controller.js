@@ -85,7 +85,6 @@ const validateOtpRecord = async (record, otp) => {
   return { record };
 };
 
-// Helper to sanitize optional strings so Mongoose doesn't throw 500s
 const cleanStr = (val) => {
   if (typeof val !== "string") return undefined;
   const t = val.trim();
@@ -115,11 +114,11 @@ const userResponse = (user) => ({
 });
 
 // ==========================================
-// 1. SIGNUP — send OTP (patients only)
+// 1. SIGNUP — send OTP (patients only, facility NOT required)
 // ==========================================
 export const registerUser = async (req, res) => {
   try {
-    const { fullName, email, phone, password, role, state, city, facilityId, status } = req.body;
+    const { fullName, email, phone, password, role, state, city, status } = req.body;
 
     if (!fullName || !email || !password) {
       return res.status(400).json({ success: false, message: "Name, email, and password are required" });
@@ -132,19 +131,6 @@ export const registerUser = async (req, res) => {
     }
     if (!state || !city) {
       return res.status(400).json({ success: false, message: "Please provide your state and LGA/city." });
-    }
-
-    let validatedFacility = null;
-    const cleanFacilityId = cleanStr(facilityId);
-    if (cleanFacilityId) {
-      if (!mongoose.isValidObjectId(cleanFacilityId)) {
-        return res.status(400).json({ success: false, message: "Invalid facility ID" });
-      }
-      const facility = await Facility.findOne({ _id: cleanFacilityId, isActive: true });
-      if (!facility) {
-        return res.status(404).json({ success: false, message: "Selected facility not found or inactive" });
-      }
-      validatedFacility = facility;
     }
 
     const policyError = validatePassword(password, { email, fullName });
@@ -168,7 +154,6 @@ export const registerUser = async (req, res) => {
       role: "MOTHER",
       state: state.trim(),
       city: city.trim(),
-      facilityId: validatedFacility ? String(validatedFacility._id) : undefined,
       status: cleanedStatus,
     };
 
@@ -187,7 +172,7 @@ export const registerUser = async (req, res) => {
       requiresVerification: true,
       purpose: "SIGNUP",
       email: normalizedEmail,
-      message: "Verification code sent to your email.",
+      message: "Verification code sent to your email address.",
     });
   } catch (error) {
     console.error("Register error:", error);
@@ -196,7 +181,7 @@ export const registerUser = async (req, res) => {
 };
 
 // ==========================================
-// 2. VERIFY SIGNUP — creates account + returns JWT + populated facility
+// 2. VERIFY SIGNUP — creates account + returns JWT
 // ==========================================
 export const verifySignup = async (req, res) => {
   try {
@@ -225,19 +210,11 @@ export const verifySignup = async (req, res) => {
       role,
       state,
       city,
-      facilityId,
       status: signupStatus,
     } = payload;
 
     if (!fullName || !passwordHash) {
       return res.status(400).json({ success: false, message: "Signup session expired. Please sign up again." });
-    }
-
-    let finalFacility = undefined;
-    const cleanFacilityId = cleanStr(facilityId);
-    if (cleanFacilityId && mongoose.isValidObjectId(cleanFacilityId)) {
-      const facility = await Facility.findOne({ _id: cleanFacilityId, isActive: true });
-      if (facility) finalFacility = facility._id;
     }
 
     const created = await User.create({
@@ -248,7 +225,6 @@ export const verifySignup = async (req, res) => {
       role: role || "MOTHER",
       state: cleanStr(state),
       city: cleanStr(city),
-      facility: finalFacility,
       status: cleanStr(signupStatus) || null,
       isActive: true,
       isValidated: true,
@@ -285,7 +261,7 @@ export const verifySignup = async (req, res) => {
 };
 
 // ==========================================
-// 3. LOGIN — email + password, no OTP (facility populated)
+// 3. LOGIN — email + password, no OTP
 // ==========================================
 export const loginUser = async (req, res) => {
   try {
@@ -327,7 +303,7 @@ export const loginUser = async (req, res) => {
 };
 
 // ==========================================
-// 4. FORGOT PASSWORD — email only
+// 4. FORGOT PASSWORD
 // ==========================================
 export const forgotPassword = async (req, res) => {
   try {
@@ -416,7 +392,7 @@ export const getCurrentUser = async (req, res) => {
 };
 
 // ==========================================
-// 7. GET ALL MOTHERS (Platform Admin) — populated facility
+// 7. GET ALL MOTHERS (Platform Admin)
 // ==========================================
 export const getAllMothers = async (req, res) => {
   try {
@@ -484,7 +460,7 @@ export const deleteMother = async (req, res) => {
 };
 
 // ==========================================
-// 10. UPDATE USER PROFILE — onboarding fields + facility (editable by patient)
+// 10. UPDATE USER PROFILE — onboarding fields + facility auto-assignment
 // ==========================================
 export const updateUserProfile = async (req, res) => {
   try {
@@ -497,7 +473,6 @@ export const updateUserProfile = async (req, res) => {
     if (state !== undefined) user.state = cleanStr(state);
     if (city !== undefined) user.city = cleanStr(city);
 
-    // Onboarding fields (whitelisted)
     const allowedScalars = [
       "status",
       "dateOfBirth",
@@ -519,7 +494,7 @@ export const updateUserProfile = async (req, res) => {
       user.healthTopics = req.body.healthTopics;
     }
 
-    // Facility reassignment — patients only
+    // Facility assignment / change — patients only
     if (facilityId !== undefined) {
       if (user.role !== "MOTHER") {
         return res.status(403).json({
