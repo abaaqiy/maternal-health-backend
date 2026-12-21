@@ -7,7 +7,6 @@ import Conversation from "../messaging/conversation.model.js";
 import nodemailer from "nodemailer";
 import { BrevoClient } from "@getbrevo/brevo";
 
-// --- EMAIL CONFIGURATION ---
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
@@ -19,13 +18,7 @@ const brevo = new BrevoClient({
 });
 
 const DAY_NAMES = [
-  "sunday",
-  "monday",
-  "tuesday",
-  "wednesday",
-  "thursday",
-  "friday",
-  "saturday",
+  "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
 ];
 
 function timeToMinutes(t) {
@@ -71,8 +64,7 @@ const sendConfirmationEmail = async (toEmail, toName, doctorName, date, time, fa
 };
 
 // ==========================================
-// 1. CREATE APPOINTMENT — Mother books directly with an available doctor
-//    Appointment starts as PENDING so the doctor can Accept or Reject it.
+// 1. CREATE APPOINTMENT — auto-accepted based on availability
 // ==========================================
 export const createAppointment = async (req, res) => {
   try {
@@ -133,7 +125,6 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // Sync: availability status (only enforced if explicitly set to UNAVAILABLE)
     if (worker.availabilityStatus && worker.availabilityStatus !== "AVAILABLE") {
       return res.status(400).json({
         success: false,
@@ -142,7 +133,6 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // Sync: working hours — only enforce if the doctor actually has a schedule configured
     const wh = worker.workingHours;
     const hasWorkingHours =
       wh &&
@@ -198,6 +188,7 @@ export const createAppointment = async (req, res) => {
       });
     }
 
+    // AUTO-ACCEPTED on creation
     const appointment = await Appointment.create({
       mother: req.user.userId,
       facility: resolvedFacilityId,
@@ -205,13 +196,51 @@ export const createAppointment = async (req, res) => {
       scheduledAt: appointmentDate,
       durationMinutes: durationMinutes || 30,
       reason: String(reason).trim(),
-      status: "PENDING",
+      status: "ACCEPTED",
       initiatedBy: "MOTHER",
     });
 
+    // Auto-create chat conversation
+    try {
+      await Conversation.findOneAndUpdate(
+        { mother: req.user.userId, healthcareWorker: resolvedWorkerId },
+        { $setOnInsert: { mother: req.user.userId, healthcareWorker: resolvedWorkerId } },
+        { upsert: true, new: true }
+      );
+    } catch (err) {
+      console.error("Conversation creation failed (non-blocking):", err.message);
+    }
+
+    // Send confirmation email
+    try {
+      const mother = await User.findById(req.user.userId).select("fullName email");
+      if (mother?.email) {
+        const dateStr = appointmentDate.toLocaleDateString("en-GB", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        });
+        const timeStr = appointmentDate.toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        sendConfirmationEmail(
+          mother.email,
+          mother.fullName,
+          worker.user?.fullName || "Doctor",
+          dateStr,
+          timeStr,
+          facility.name
+        );
+      }
+    } catch (err) {
+      console.error("Confirmation email prep failed:", err.message);
+    }
+
     return res.status(201).json({
       success: true,
-      message: "Appointment requested. Waiting for the doctor to accept.",
+      message: "Appointment confirmed!",
       appointment,
     });
   } catch (error) {
@@ -312,18 +341,18 @@ export const getWorkerAppointments = async (req, res) => {
 };
 
 // ==========================================
-// 5. WORKER UPDATES STATUS — Accept / Reject / Attended / Missed
+// 5. WORKER UPDATES STATUS — Attended / Missed
 // ==========================================
 export const updateAppointmentStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
 
-    const allowedFromDoctor = ["ACCEPTED", "REJECTED", "ATTENDED", "MISSED"];
+    const allowedFromDoctor = ["ATTENDED", "MISSED"];
     if (!allowedFromDoctor.includes(status)) {
       return res.status(400).json({
         success: false,
-        message: "Doctors can mark an appointment as accepted, rejected, attended, or missed.",
+        message: "Doctors can mark an appointment as attended or missed.",
       });
     }
 
@@ -341,43 +370,6 @@ export const updateAppointmentStatus = async (req, res) => {
 
     appointment.status = status;
     await appointment.save();
-
-    if (status === "ACCEPTED") {
-      try {
-        await Conversation.findOneAndUpdate(
-          { mother: appointment.mother._id, healthcareWorker: worker._id },
-          { $setOnInsert: { mother: appointment.mother._id, healthcareWorker: worker._id } },
-          { upsert: true, new: true }
-        );
-      } catch (err) {
-        console.error("Conversation creation failed (non-blocking):", err.message);
-      }
-
-      try {
-        if (appointment.mother?.email) {
-          const dateStr = new Date(appointment.scheduledAt).toLocaleDateString("en-GB", {
-            weekday: "long",
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          });
-          const timeStr = new Date(appointment.scheduledAt).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          await sendConfirmationEmail(
-            appointment.mother.email,
-            appointment.mother.fullName,
-            worker.user?.fullName || "Doctor",
-            dateStr,
-            timeStr,
-            appointment.facility?.name || "MamaCare Clinic"
-          );
-        }
-      } catch (err) {
-        console.error("Confirmation email failed (non-blocking):", err.message);
-      }
-    }
 
     if (status === "ATTENDED") {
       try {
