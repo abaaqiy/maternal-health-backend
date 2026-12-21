@@ -1,11 +1,11 @@
 import mongoose from "mongoose";
 import MaternalRecord from "./maternal-record.model.js";
-import Appointment from "../appointments/appointment.model.js";
 import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import User from "../auth/user.model.js";
+import Appointment from "../appointments/appointment.model.js";
 
 // ==========================================
-// 1. CREATE RECORD (Doctor)
+// 1. CREATE RECORD (Doctor / Health Worker)
 // POST /api/v1/maternal-records
 // ==========================================
 export const createRecord = async (req, res) => {
@@ -107,7 +107,35 @@ export const getMyRecords = async (req, res) => {
 };
 
 // ==========================================
-// 3. GET RECORDS FOR A SPECIFIC PATIENT (Doctor/Admin)
+// 3. GET RECORDS FOR WORKER'S PATIENTS (Doctor)
+// GET /api/v1/maternal-records/worker-records
+// ==========================================
+export const getWorkerRecords = async (req, res) => {
+  try {
+    const userId = req.user?.userId || req.user?.id;
+
+    const worker = await HealthcareWorker.findOne({ user: userId });
+    if (!worker) {
+      return res.status(404).json({ success: false, message: "Healthcare worker profile not found" });
+    }
+
+    const records = await MaternalRecord.find({ healthcareWorker: worker._id })
+      .populate("mother", "fullName email phone")
+      .sort({ createdAt: -1, date: -1 });
+
+    return res.status(200).json({
+      success: true,
+      count: records.length,
+      records,
+    });
+  } catch (error) {
+    console.error("[getWorkerRecords] ERROR:", error);
+    return res.status(500).json({ success: false, message: "Unable to retrieve worker records" });
+  }
+};
+
+// ==========================================
+// 4. GET RECORDS FOR A SPECIFIC PATIENT (Doctor/Admin)
 // GET /api/v1/maternal-records/mother/:motherId
 // ==========================================
 export const getRecordsByMother = async (req, res) => {
@@ -136,7 +164,7 @@ export const getRecordsByMother = async (req, res) => {
 };
 
 // ==========================================
-// 4. GET SINGLE RECORD
+// 5. GET SINGLE RECORD
 // GET /api/v1/maternal-records/:id
 // ==========================================
 export const getRecordById = async (req, res) => {
@@ -165,7 +193,7 @@ export const getRecordById = async (req, res) => {
 };
 
 // ==========================================
-// 5. UPDATE RECORD (Doctor)
+// 6. UPDATE RECORD (Doctor)
 // PATCH /api/v1/maternal-records/:id
 // ==========================================
 export const updateRecord = async (req, res) => {
