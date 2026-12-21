@@ -1,94 +1,52 @@
 import mongoose from "mongoose";
 import Conversation from "./conversation.model.js";
 import Message from "./message.model.js";
-import User from "../auth/user.model.js";
 import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
-import Appointment from "../appointments/appointment.model.js";
+import User from "../auth/user.model.js";
 
-// Find a conversation only if the logged-in user is a participant
-const getUserConversationFilter = async (userId, role) => {
-  if (role === "MOTHER") {
-    return { mother: new mongoose.Types.ObjectId(userId) };
-  }
+// ==========================================
+// Helper: resolve the current user's role + worker record
+// ==========================================
+async function resolveActor(req) {
+  const userId = req.user?.userId || req.user?.id;
+  const role = req.user?.role;
+
   if (role === "HEALTH_WORKER") {
     const worker = await HealthcareWorker.findOne({ user: userId });
-    if (!worker) return null;
-    return { healthcareWorker: worker._id };
+    return {
+      userId,
+      role,
+      workerId: worker?._id || null,
+      motherId: null,
+    };
   }
-  return null;
-};
 
-// 1. Create or retrieve a conversation
-export const createConversation = async (req, res) => {
-  try {
-    const { motherId, healthcareWorkerId } = req.body;
+  return {
+    userId,
+    role,
+    workerId: null,
+    motherId: userId,
+  };
+}
 
-    let mother;
-    let worker;
-
-    if (req.user.role === "MOTHER") {
-      mother = req.user.userId;
-      if (!mongoose.isValidObjectId(healthcareWorkerId)) {
-        return res.status(400).json({ success: false, message: "A valid healthcareWorkerId is required" });
-      }
-      worker = await HealthcareWorker.findById(healthcareWorkerId);
-    } else if (req.user.role === "HEALTH_WORKER") {
-      if (!mongoose.isValidObjectId(motherId)) {
-        return res.status(400).json({ success: false, message: "A valid motherId is required" });
-      }
-      const motherProfile = await User.findOne({ _id: motherId, role: "MOTHER", isActive: true });
-      const workerProfile = await HealthcareWorker.findOne({ user: req.user.userId });
-      if (!workerProfile) {
-        return res.status(404).json({ success: false, message: "Healthcare worker profile not found" });
-      }
-      worker = workerProfile;
-      mother = motherProfile?._id;
-    } else {
-      return res.status(403).json({
-        success: false,
-        message: "Only mothers and healthcare workers can create conversations",
-      });
-    }
-
-    if (!worker || !mother) {
-      return res.status(404).json({ success: false, message: "Mother or healthcare worker not found" });
-    }
-
-    const relationshipExists = await Appointment.exists({
-      mother,
-      healthcareWorker: worker._id,
-    });
-    if (!relationshipExists) {
-      return res.status(403).json({
-        success: false,
-        message: "You can only message a healthcare worker connected to your patient record",
-      });
-    }
-
-    let conversation = await Conversation.findOne({ mother, healthcareWorker: worker._id });
-    if (!conversation) {
-      try {
-        conversation = await Conversation.create({ mother, healthcareWorker: worker._id });
-      } catch (error) {
-        if (error.code !== 11000) throw error;
-        conversation = await Conversation.findOne({ mother, healthcareWorker: worker._id });
-      }
-    }
-
-    return res.status(200).json({ success: true, message: "Conversation retrieved successfully", conversation });
-  } catch (error) {
-    console.error("Create conversation error:", error);
-    return res.status(500).json({ success: false, message: "Unable to create conversation" });
-  }
-};
-
-// 2. Get conversations belonging to the logged-in user
+// ==========================================
+// 1. GET MY CONVERSATIONS
+//    Patient: conversations where mother = me
+//    Doctor:  conversations where healthcareWorker = my worker profile
+// ==========================================
 export const getMyConversations = async (req, res) => {
   try {
-    const filter = await getUserConversationFilter(req.user.userId, req.user.role);
-    if (!filter) {
-      return res.status(403).json({ success: false, message: "You are not authorised to view conversations" });
+    const actor = await resolveActor(req);
+    if (!actor.userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
     }
+
+    const filter =
+      actor.role === "HEALTH_WORKER"
+        ? actor.workerId
+          ? { healthcareWorker: actor.workerId }
+          : { _id: null } // no worker profile => empty list
+        : { mother: actor.motherId };
 
     const conversations = await Conversation.find(filter)
       .populate("mother", "fullName email phone")
@@ -96,144 +54,249 @@ export const getMyConversations = async (req, res) => {
         path: "healthcareWorker",
         populate: { path: "user", select: "fullName email phone" },
       })
-      .sort({ lastMessageAt: -1, updatedAt: -1 });
+      .sort({ updatedAt: -1, createdAt: -1 });
 
-    return res.status(200).json({ success: true, count: conversations.length, conversations });
+    return res.status(200).json({
+      success: true,
+      count: conversations.length,
+      conversations,
+    });
   } catch (error) {
-    console.error("Get conversations error:", error);
-    return res.status(500).json({ success: false, message: "Unable to retrieve conversations" });
+    console.error("getMyConversations error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve conversations",
+    });
   }
 };
 
-// 3. Get messages in a conversation
+// ==========================================
+// 2. GET MESSAGES FOR A CONVERSATION
+// ==========================================
 export const getConversationMessages = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: "Invalid conversation ID" });
     }
-    const filter = await getUserConversationFilter(req.user.userId, req.user.role);
-    if (!filter) {
-      return res.status(403).json({ success: false, message: "You are not authorised to view this conversation" });
-    }
-    const conversation = await Conversation.findOne({ _id: req.params.id, ...filter });
+
+    const actor = await resolveActor(req);
+
+    const conversation = await Conversation.findById(id)
+      .populate("mother", "fullName email phone")
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName email phone" },
+      });
+
     if (!conversation) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    const messages = await Message.find({ conversation: conversation._id })
+    // Authorization: participant only
+    const isMotherParticipant =
+      actor.role === "MOTHER" &&
+      String(conversation.mother?._id || conversation.mother) === String(actor.userId);
+
+    const isWorkerParticipant =
+      actor.role === "HEALTH_WORKER" &&
+      actor.workerId &&
+      String(conversation.healthcareWorker?._id || conversation.healthcareWorker) ===
+        String(actor.workerId);
+
+    if (!isMotherParticipant && !isWorkerParticipant) {
+      return res.status(403).json({ success: false, message: "Not authorized to view this conversation" });
+    }
+
+    const messages = await Message.find({ conversation: id })
       .populate("sender", "fullName role")
       .populate({
         path: "replyTo",
-        select: "body sender createdAt",
-        populate: { path: "sender", select: "fullName" },
+        populate: { path: "sender", select: "fullName role" },
       })
       .sort({ createdAt: 1 });
 
-    return res.status(200).json({ success: true, count: messages.length, conversation, messages });
+    return res.status(200).json({
+      success: true,
+      conversation,
+      count: messages.length,
+      messages,
+    });
   } catch (error) {
-    console.error("Get messages error:", error);
-    return res.status(500).json({ success: false, message: "Unable to retrieve messages" });
+    console.error("getConversationMessages error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve messages",
+    });
   }
 };
 
-// 4. Send a message
+// ==========================================
+// 3. SEND A MESSAGE IN A CONVERSATION
+// ==========================================
 export const sendMessage = async (req, res) => {
   try {
-    const { body, replyTo } = req.body;
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const { id } = req.params;
+    const { body, content, text, replyToId } = req.body || {};
+    const messageText = String(body ?? content ?? text ?? "").trim();
+
+    if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: "Invalid conversation ID" });
     }
-    if (typeof body !== "string" || !body.trim()) {
-      return res.status(400).json({ success: false, message: "Message body is required" });
-    }
-    if (body.trim().length > 5000) {
-      return res.status(400).json({ success: false, message: "Message cannot exceed 5000 characters" });
+    if (!messageText) {
+      return res.status(400).json({ success: false, message: "Message cannot be empty" });
     }
 
-    const filter = await getUserConversationFilter(req.user.userId, req.user.role);
-    if (!filter) {
-      return res.status(403).json({ success: false, message: "You are not authorised to send messages" });
-    }
+    const actor = await resolveActor(req);
 
-    const conversation = await Conversation.findOne({ _id: req.params.id, ...filter });
+    const conversation = await Conversation.findById(id)
+      .populate("mother", "fullName email phone")
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName email phone" },
+      });
+
     if (!conversation) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    let validReplyTo = null;
-    if (replyTo) {
-      if (!mongoose.isValidObjectId(replyTo)) {
-        return res.status(400).json({ success: false, message: "Invalid replyTo message ID" });
-      }
-      const replied = await Message.findOne({ _id: replyTo, conversation: conversation._id });
-      if (!replied) {
-        return res.status(404).json({ success: false, message: "Replied message not found" });
-      }
-      validReplyTo = replied._id;
+    const isMotherParticipant =
+      actor.role === "MOTHER" &&
+      String(conversation.mother?._id || conversation.mother) === String(actor.userId);
+
+    const isWorkerParticipant =
+      actor.role === "HEALTH_WORKER" &&
+      actor.workerId &&
+      String(conversation.healthcareWorker?._id || conversation.healthcareWorker) ===
+        String(actor.workerId);
+
+    if (!isMotherParticipant && !isWorkerParticipant) {
+      return res.status(403).json({ success: false, message: "Not authorized to message this conversation" });
     }
 
-    const message = await Message.create({
+    // Optional reply reference
+    let replyTo = undefined;
+    if (replyToId && mongoose.isValidObjectId(replyToId)) {
+      const parent = await Message.findOne({ _id: replyToId, conversation: id }).select("_id");
+      if (parent) replyTo = parent._id;
+    }
+
+    const created = await Message.create({
       conversation: conversation._id,
-      sender: req.user.userId,
-      body: body.trim(),
-      replyTo: validReplyTo,
+      sender: actor.userId,
+      senderRole: actor.role,
+      body: messageText,
+      replyTo,
     });
 
-    // Update conversation metadata + flip status to UNREAD
-    conversation.lastMessage = body.trim();
-    conversation.lastMessageAt = message.createdAt;
-    conversation.status = "UNREAD";
+    // Update conversation lastMessage metadata
+    conversation.lastMessage = messageText;
+    conversation.lastMessageAt = new Date();
     await conversation.save();
 
-    const populated = await Message.findById(message._id)
+    const populated = await Message.findById(created._id)
       .populate("sender", "fullName role")
       .populate({
         path: "replyTo",
-        select: "body sender createdAt",
-        populate: { path: "sender", select: "fullName" },
+        populate: { path: "sender", select: "fullName role" },
       });
 
-    return res.status(201).json({ success: true, message: "Message sent successfully", data: populated });
+    return res.status(201).json({
+      success: true,
+      message: "Message sent",
+      data: populated,
+    });
   } catch (error) {
-    console.error("Send message error:", error);
-    return res.status(500).json({ success: false, message: "Unable to send message" });
+    console.error("sendMessage error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to send message",
+    });
   }
 };
 
-// 5. Mark messages as read — also flips conversation to RESOLVED if nothing unread remains
-export const markMessagesAsRead = async (req, res) => {
+// ==========================================
+// 4. CREATE OR GET CONVERSATION (optional helper)
+// ==========================================
+export const getOrCreateConversation = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const { healthcareWorkerId, motherId } = req.body || {};
+    const actor = await resolveActor(req);
+
+    const resolvedWorkerId =
+      actor.role === "HEALTH_WORKER" ? actor.workerId : healthcareWorkerId;
+    const resolvedMotherId = actor.role === "MOTHER" ? actor.motherId : motherId;
+
+    if (!resolvedWorkerId || !resolvedMotherId) {
+      return res.status(400).json({
+        success: false,
+        message: "A doctor and a patient are required to start a conversation",
+      });
+    }
+
+    if (!mongoose.isValidObjectId(resolvedWorkerId) || !mongoose.isValidObjectId(resolvedMotherId)) {
+      return res.status(400).json({ success: false, message: "Invalid participant ID" });
+    }
+
+    const workerExists = await HealthcareWorker.findById(resolvedWorkerId).select("_id");
+    if (!workerExists) {
+      return res.status(404).json({ success: false, message: "Doctor not found" });
+    }
+
+    const motherExists = await User.findOne({ _id: resolvedMotherId, role: "MOTHER" }).select("_id");
+    if (!motherExists) {
+      return res.status(404).json({ success: false, message: "Patient not found" });
+    }
+
+    const conversation = await Conversation.findOneAndUpdate(
+      { mother: resolvedMotherId, healthcareWorker: resolvedWorkerId },
+      {
+        $setOnInsert: {
+          mother: resolvedMotherId,
+          healthcareWorker: resolvedWorkerId,
+        },
+      },
+      { upsert: true, new: true }
+    )
+      .populate("mother", "fullName email phone")
+      .populate({
+        path: "healthcareWorker",
+        populate: { path: "user", select: "fullName email phone" },
+      });
+
+    return res.status(200).json({ success: true, conversation });
+  } catch (error) {
+    console.error("getOrCreateConversation error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to open conversation",
+    });
+  }
+};
+
+// ==========================================
+// 5. MARK CONVERSATION AS DONE (optional)
+// ==========================================
+export const closeConversation = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: "Invalid conversation ID" });
     }
-    const filter = await getUserConversationFilter(req.user.userId, req.user.role);
-    if (!filter) {
-      return res.status(403).json({ success: false, message: "You are not authorised to update this conversation" });
-    }
-    const conversation = await Conversation.findOne({ _id: req.params.id, ...filter });
+
+    const conversation = await Conversation.findByIdAndUpdate(
+      id,
+      { $set: { status: "DONE" } },
+      { new: true }
+    );
+
     if (!conversation) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    const result = await Message.updateMany(
-      { conversation: conversation._id, sender: { $ne: req.user.userId }, readAt: null },
-      { $set: { readAt: new Date() } }
-    );
-
-    // If no unread messages from the other party remain, mark RESOLVED (unless DONE)
-    const remainingUnread = await Message.countDocuments({
-      conversation: conversation._id,
-      sender: { $ne: req.user.userId },
-      readAt: null,
-    });
-    if (remainingUnread === 0 && conversation.status !== "DONE") {
-      conversation.status = "RESOLVED";
-      await conversation.save();
-    }
-
-    return res.status(200).json({ success: true, message: "Messages marked as read", modifiedCount: result.modifiedCount });
+    return res.status(200).json({ success: true, conversation });
   } catch (error) {
-    console.error("Mark messages as read error:", error);
-    return res.status(500).json({ success: false, message: "Unable to mark messages as read" });
+    console.error("closeConversation error:", error);
+    return res.status(500).json({ success: false, message: "Unable to close conversation" });
   }
 };
