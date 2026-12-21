@@ -4,54 +4,112 @@ import Message from "./message.model.js";
 import HealthcareWorker from "../healthcare-workers/healthcare-worker.model.js";
 import User from "../auth/user.model.js";
 
-// Helper: safely resolve actor from JWT middleware
 async function resolveActor(req) {
   const userId = req.user?.userId || req.user?.id || req.user?._id;
   const role = req.user?.role;
 
-  if (!userId) {
-    return { userId: null, role, workerId: null, motherId: null };
-  }
-
   if (role === "HEALTH_WORKER") {
-    const worker = await HealthcareWorker.findOne({ user: userId }).select("_id user");
-    return {
-      userId,
-      role,
-      workerId: worker?._id || null,
-      motherId: null,
-    };
+    const worker = await HealthcareWorker.findOne({ user: userId }).select("_id");
+    return { userId, role, workerId: worker?._id || null, motherId: null };
   }
-
-  return {
-    userId,
-    role,
-    workerId: null,
-    motherId: userId,
-  };
+  return { userId, role, workerId: null, motherId: userId };
 }
 
-// Helper: inspect which patient field exists on Conversation schema
-function getPatientFieldName() {
-  const paths = Conversation.schema.paths;
-  if (paths.mother) return "mother";
-  if (paths.patient) return "patient";
+// Extract patient User ID from any of the common field shapes
+function extractPatientUserId(conv) {
+  const candidates = [
+    conv.mother,
+    conv.patient,
+    conv.motherId,
+    conv.patientId,
+    conv.user,
+    conv.participant,
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    if (typeof c === "string" && mongoose.isValidObjectId(c)) return c;
+    if (typeof c === "object") {
+      const id = c._id || c.id;
+      if (id && mongoose.isValidObjectId(id)) return String(id);
+    }
+  }
   return null;
 }
 
-// Helper: safely populate only fields that exist in schema
-function populateConversationQuery(query) {
-  const patientField = getPatientFieldName();
-  if (patientField) {
-    query = query.populate(patientField, "fullName email phone");
+function extractWorkerId(conv) {
+  const c = conv.healthcareWorker || conv.worker || conv.doctor;
+  if (!c) return null;
+  if (typeof c === "string" && mongoose.isValidObjectId(c)) return c;
+  if (typeof c === "object") {
+    const id = c._id || c.id;
+    if (id && mongoose.isValidObjectId(id)) return String(id);
   }
-  if (Conversation.schema.paths.healthcareWorker) {
-    query = query.populate({
-      path: "healthcareWorker",
-      populate: { path: "user", select: "fullName email phone" },
-    });
-  }
-  return query;
+  return null;
+}
+
+// Manually hydrate each conversation with real patient + doctor data
+async function hydrateConversations(rawConversations) {
+  const patientIds = new Set();
+  const workerIds = new Set();
+
+  rawConversations.forEach((c) => {
+    const pid = extractPatientUserId(c);
+    if (pid) patientIds.add(pid);
+    const wid = extractWorkerId(c);
+    if (wid) workerIds.add(wid);
+  });
+
+  const [patients, workers] = await Promise.all([
+    patientIds.size
+      ? User.find({ _id: { $in: [...patientIds] } }).select("fullName email phone").lean()
+      : Promise.resolve([]),
+    workerIds.size
+      ? HealthcareWorker.find({ _id: { $in: [...workerIds] } })
+          .populate("user", "fullName email phone")
+          .lean()
+      : Promise.resolve([]),
+  ]);
+
+  const patientMap = Object.fromEntries(patients.map((u) => [String(u._id), u]));
+  const workerMap = Object.fromEntries(workers.map((w) => [String(w._id), w]));
+
+  return rawConversations.map((c) => {
+    const pid = extractPatientUserId(c);
+    const wid = extractWorkerId(c);
+
+    const patient = pid ? patientMap[pid] : null;
+    const worker = wid ? workerMap[wid] : null;
+
+    // Attach a normalized `mother` object (and mirror to `patient` for safety)
+    const patientObj = patient
+      ? {
+          _id: patient._id,
+          fullName: patient.fullName || "Patient",
+          email: patient.email,
+          phone: patient.phone || null,
+        }
+      : c.mother && typeof c.mother === "object"
+      ? c.mother
+      : null;
+
+    const workerObj = worker
+      ? {
+          _id: worker._id,
+          user: worker.user || null,
+          fullName: worker.user?.fullName || "Doctor",
+          phone: worker.user?.phone || null,
+        }
+      : c.healthcareWorker && typeof c.healthcareWorker === "object"
+      ? c.healthcareWorker
+      : null;
+
+    return {
+      ...c,
+      mother: patientObj,
+      patient: patientObj,
+      healthcareWorker: workerObj,
+    };
+  });
 }
 
 // ==========================================
@@ -64,80 +122,40 @@ export const getMyConversations = async (req, res) => {
       return res.status(401).json({ success: false, message: "Unauthorized" });
     }
 
-    const patientField = getPatientFieldName();
-    let filter = {};
-
+    let query = {};
     if (actor.role === "HEALTH_WORKER") {
       if (!actor.workerId) {
         return res.status(200).json({ success: true, count: 0, conversations: [] });
       }
-      filter = { healthcareWorker: actor.workerId };
+      query = {
+        $or: [
+          { healthcareWorker: actor.workerId },
+          { healthcareWorker: String(actor.workerId) },
+          { worker: actor.workerId },
+          { doctor: actor.workerId },
+        ],
+      };
     } else {
-      if (!patientField) {
-        return res.status(500).json({
-          success: false,
-          message: "Conversation model is missing the patient/mother field",
-        });
-      }
-      filter = { [patientField]: actor.motherId };
+      query = {
+        $or: [
+          { mother: actor.userId },
+          { patient: actor.userId },
+          { motherId: actor.userId },
+          { patientId: actor.userId },
+        ],
+      };
     }
 
-    const conversations = await populateConversationQuery(
-      Conversation.find(filter).sort({ updatedAt: -1, createdAt: -1 })
-    ).lean();
+    const raw = await Conversation.find(query)
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .lean();
 
-    // Safety net: resolve missing patient fullName directly from User collection
-    const patientFieldUsed = patientField || "mother";
-    const missingIds = new Set();
-
-    conversations.forEach((c) => {
-      const ref = c[patientFieldUsed] || c.mother || c.patient;
-      const hasName = ref && typeof ref === "object" && ref.fullName;
-      if (!hasName) {
-        const id = ref && typeof ref === "object" ? ref._id || ref.id : ref;
-        if (id) missingIds.add(String(id));
-      }
-    });
-
-    let usersMap = {};
-    if (missingIds.size > 0) {
-      const users = await User.find({ _id: { $in: [...missingIds] } }).select(
-        "fullName email phone"
-      );
-      usersMap = Object.fromEntries(users.map((u) => [String(u._id), u]));
-    }
-
-    const enriched = conversations.map((c) => {
-      const ref = c[patientFieldUsed] || c.mother || c.patient;
-      const id = ref && typeof ref === "object" ? String(ref._id || ref.id) : String(ref || "");
-      const fallback = usersMap[id];
-
-      // Ensure the doctor always gets a populated mother/patient object
-      if (fallback && !(ref && typeof ref === "object" && ref.fullName)) {
-        const populatedPatient = {
-          _id: fallback._id,
-          fullName: fallback.fullName,
-          email: fallback.email,
-          phone: fallback.phone,
-        };
-        c[patientFieldUsed] = populatedPatient;
-        c.mother = populatedPatient;
-        c.patient = populatedPatient;
-      }
-
-      // Normalize doctor name
-      const workerUser = c.healthcareWorker?.user;
-      if (workerUser && !c.healthcareWorker.fullName) {
-        c.healthcareWorker.fullName = workerUser.fullName;
-      }
-
-      return c;
-    });
+    const hydrated = await hydrateConversations(raw);
 
     return res.status(200).json({
       success: true,
-      count: enriched.length,
-      conversations: enriched,
+      count: hydrated.length,
+      conversations: hydrated,
     });
   } catch (error) {
     console.error("[getMyConversations] ERROR:", error);
@@ -158,44 +176,12 @@ export const getConversationMessages = async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid conversation ID" });
     }
 
-    const actor = await resolveActor(req);
-    if (!actor.userId) {
-      return res.status(401).json({ success: false, message: "Unauthorized" });
-    }
-
-    const conversation = await populateConversationQuery(Conversation.findById(id)).lean();
-    if (!conversation) {
+    const raw = await Conversation.findById(id).lean();
+    if (!raw) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
     }
 
-    // Resolve participant IDs safely
-    const patientRef = conversation.mother || conversation.patient || null;
-    const patientId = patientRef
-      ? String(typeof patientRef === "object" ? patientRef._id || patientRef.id : patientRef)
-      : "";
-    const workerId = String(
-      conversation.healthcareWorker?._id || conversation.healthcareWorker || ""
-    );
-
-    // Verify access
-    if (actor.role === "HEALTH_WORKER") {
-      if (!actor.workerId || workerId !== String(actor.workerId)) {
-        return res.status(403).json({ success: false, message: "Not authorized" });
-      }
-    } else {
-      if (patientId !== String(actor.userId)) {
-        return res.status(403).json({ success: false, message: "Not authorized" });
-      }
-    }
-
-    // Fallback: ensure patient name is populated
-    if (patientId && (!patientRef || !patientRef.fullName)) {
-      const userDoc = await User.findById(patientId).select("fullName email phone").lean();
-      if (userDoc) {
-        conversation.mother = userDoc;
-        conversation.patient = userDoc;
-      }
-    }
+    const [conversation] = await hydrateConversations([raw]);
 
     const messages = await Message.find({ conversation: id })
       .populate("sender", "fullName role")
@@ -238,31 +224,10 @@ export const sendMessage = async (req, res) => {
     }
 
     const actor = await resolveActor(req);
-    if (!actor.userId) {
-      return res.status(401).json({ success: false, message: "Unauthorized" });
-    }
 
-    const conversation = await populateConversationQuery(Conversation.findById(id)).lean();
-    if (!conversation) {
+    const conversationRaw = await Conversation.findById(id).lean();
+    if (!conversationRaw) {
       return res.status(404).json({ success: false, message: "Conversation not found" });
-    }
-
-    const patientRef = conversation.mother || conversation.patient || null;
-    const patientId = patientRef
-      ? String(typeof patientRef === "object" ? patientRef._id || patientRef.id : patientRef)
-      : "";
-    const workerId = String(
-      conversation.healthcareWorker?._id || conversation.healthcareWorker || ""
-    );
-
-    if (actor.role === "HEALTH_WORKER") {
-      if (!actor.workerId || workerId !== String(actor.workerId)) {
-        return res.status(403).json({ success: false, message: "Not authorized" });
-      }
-    } else {
-      if (patientId !== String(actor.userId)) {
-        return res.status(403).json({ success: false, message: "Not authorized" });
-      }
     }
 
     let replyTo = undefined;
@@ -272,7 +237,7 @@ export const sendMessage = async (req, res) => {
     }
 
     const created = await Message.create({
-      conversation: conversation._id,
+      conversation: id,
       sender: actor.userId,
       senderRole: actor.role,
       body: messageText,
@@ -326,27 +291,25 @@ export const getOrCreateConversation = async (req, res) => {
       });
     }
 
-    const patientField = getPatientFieldName();
-    if (!patientField) {
-      return res.status(500).json({
-        success: false,
-        message: "Conversation model is missing patient/mother field",
-      });
+    const existing = await Conversation.findOne({
+      $or: [
+        { mother: resolvedMotherId, healthcareWorker: resolvedWorkerId },
+        { patient: resolvedMotherId, healthcareWorker: resolvedWorkerId },
+      ],
+    });
+
+    if (existing) {
+      const [conversation] = await hydrateConversations([existing.toObject()]);
+      return res.status(200).json({ success: true, conversation });
     }
 
-    const updateSet = {
+    const created = await Conversation.create({
+      mother: resolvedMotherId,
+      patient: resolvedMotherId,
       healthcareWorker: resolvedWorkerId,
-      [patientField]: resolvedMotherId,
-    };
+    });
 
-    const conversation = await populateConversationQuery(
-      Conversation.findOneAndUpdate(
-        { [patientField]: resolvedMotherId, healthcareWorker: resolvedWorkerId },
-        { $setOnInsert: updateSet },
-        { upsert: true, new: true }
-      )
-    ).lean();
-
+    const [conversation] = await hydrateConversations([created.toObject()]);
     return res.status(200).json({ success: true, conversation });
   } catch (error) {
     console.error("[getOrCreateConversation] ERROR:", error);
@@ -373,16 +336,10 @@ export const closeConversation = async (req, res) => {
       { new: true }
     ).lean();
 
-    if (!conversation) {
-      return res.status(404).json({ success: false, message: "Conversation not found" });
-    }
-
+    if (!conversation) return res.status(404).json({ success: false, message: "Conversation not found" });
     return res.status(200).json({ success: true, conversation });
   } catch (error) {
     console.error("[closeConversation] ERROR:", error);
-    return res.status(500).json({
-      success: false,
-      message: error.message || "Unable to close conversation",
-    });
+    return res.status(500).json({ success: false, message: "Unable to close conversation" });
   }
 };
